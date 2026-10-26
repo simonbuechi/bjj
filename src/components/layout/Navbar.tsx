@@ -18,11 +18,14 @@ const Navbar = () => {
         }
     };
 
-    const pages = [
+    const pages = currentUser ? [
         { title: 'Library', path: '/library' },
         { title: 'Techniques', path: '/techniques' },
         { title: 'Journal', path: '/journal' },
         { title: 'Profile', path: '/profile' }
+    ] : [
+        { title: 'Techniques', path: '/techniques' },
+        { title: 'Login', path: '/login' }
     ];
 
     return (

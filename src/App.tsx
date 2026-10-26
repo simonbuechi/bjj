@@ -25,7 +25,14 @@ function App() {
             <Routes>
               <Route path="/" element={<Layout />}>
                 <Route index element={<Home />} />
-                <Route path="library" element={<Library />} />
+                <Route
+                  path="library"
+                  element={
+                    <ProtectedRoute>
+                      <Library />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="techniques" element={<Techniques />} />
                 <Route path="login" element={<Login />} />
                 <Route path="register" element={<Register />} />

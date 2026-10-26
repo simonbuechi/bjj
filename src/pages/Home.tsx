@@ -67,17 +67,7 @@ const Home = () => {
                                 <Typography variant="body1" sx={{ mb: { xs: 2, md: 4 }, flexGrow: 1, fontSize: { xs: '1rem', md: '1.1rem' } }}>
                                     {APP_DESCRIPTION}
                                 </Typography>
-                                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-                                    <Button
-                                        variant="contained"
-                                        color="primary"
-                                        component={RouterLink}
-                                        to="/library"
-                                        size="large"
-                                        startIcon={<VideoLibraryIcon />}
-                                    >
-                                        Browse Library
-                                    </Button>
+                                <Box>
                                     <Button
                                         variant="outlined"
                                         color="primary"
