@@ -1,5 +1,5 @@
 import { BottomNavigation, BottomNavigationAction, Paper } from '@mui/material';
-import { Home, LibraryBooks, Book, Person } from '@mui/icons-material';
+import { Home, VideoLibrary, MenuBook, Book, Person } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 
 const MobileNavigation = () => {
@@ -7,9 +7,10 @@ const MobileNavigation = () => {
     const location = useLocation();
     const getNavigationValue = () => {
         if (location.pathname === '/') return 0;
-        if (location.pathname.startsWith('/techniques')) return 1;
-        if (location.pathname.startsWith('/journal')) return 2;
-        if (location.pathname.startsWith('/profile')) return 3;
+        if (location.pathname.startsWith('/library')) return 1;
+        if (location.pathname.startsWith('/techniques')) return 2;
+        if (location.pathname.startsWith('/journal')) return 3;
+        if (location.pathname.startsWith('/profile')) return 4;
         return 0;
     };
 
@@ -32,13 +33,15 @@ const MobileNavigation = () => {
                 value={value}
                 onChange={(_, newValue) => {
                     if (newValue === 0) navigate('/');
-                    else if (newValue === 1) navigate('/techniques');
-                    else if (newValue === 2) navigate('/journal');
-                    else if (newValue === 3) navigate('/profile');
+                    else if (newValue === 1) navigate('/library');
+                    else if (newValue === 2) navigate('/techniques');
+                    else if (newValue === 3) navigate('/journal');
+                    else if (newValue === 4) navigate('/profile');
                 }}
             >
                 <BottomNavigationAction label="Home" icon={<Home />} />
-                <BottomNavigationAction label="Techniques" icon={<LibraryBooks />} />
+                <BottomNavigationAction label="Library" icon={<VideoLibrary />} />
+                <BottomNavigationAction label="Techniques" icon={<MenuBook />} />
                 <BottomNavigationAction label="Journal" icon={<Book />} />
                 <BottomNavigationAction label="Profile" icon={<Person />} />
             </BottomNavigation>

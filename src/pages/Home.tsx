@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Typography, Box, Grid, CircularProgress, Alert, Container, Button, Card, CardContent } from '@mui/material';
 import GetAppIcon from '@mui/icons-material/GetApp';
+import VideoLibraryIcon from '@mui/icons-material/VideoLibrary';
 
 import { Link as RouterLink } from 'react-router-dom';
 import { getUserProfile, getJournalEntries } from '../services/db';
@@ -66,7 +67,17 @@ const Home = () => {
                                 <Typography variant="body1" sx={{ mb: { xs: 2, md: 4 }, flexGrow: 1, fontSize: { xs: '1rem', md: '1.1rem' } }}>
                                     {APP_DESCRIPTION}
                                 </Typography>
-                                <Box>
+                                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                                    <Button
+                                        variant="contained"
+                                        color="primary"
+                                        component={RouterLink}
+                                        to="/library"
+                                        size="large"
+                                        startIcon={<VideoLibraryIcon />}
+                                    >
+                                        Browse Library
+                                    </Button>
                                     <Button
                                         variant="outlined"
                                         color="primary"
@@ -124,6 +135,32 @@ const Home = () => {
                                 sx={{ minWidth: '150px' }}
                             >
                                 Learn more
+                            </Button>
+                        </CardContent>
+                    </Card>
+                </Grid>
+
+                {/* Video Library Feature Card */}
+                <Grid size={{ xs: 12 }}>
+                    <Card elevation={3} sx={{ borderRadius: 2, border: 1, borderColor: 'primary.light' }}>
+                        <CardContent sx={{ p: { xs: 2.5, sm: 4 }, display: 'flex', flexDirection: { xs: 'column', md: 'row' }, justifyContent: 'space-between', alignItems: 'center', gap: { xs: 2, sm: 3 } }}>
+                            <Box>
+                                <Typography variant="h5" fontWeight={700} gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                    <VideoLibraryIcon color="primary" /> Video Technique Library
+                                </Typography>
+                                <Typography variant="body1" color="text.secondary">
+                                    Study over 6,500 technique breakdowns and tutorials from John Danaher, Gordon Ryan, Din Thomas, and Royce Gracie. Streamed via Bunny CDN.
+                                </Typography>
+                            </Box>
+                            <Button
+                                variant="contained"
+                                color="primary"
+                                component={RouterLink}
+                                to="/library"
+                                size="large"
+                                sx={{ minWidth: 180, flexShrink: 0 }}
+                            >
+                                Browse Library
                             </Button>
                         </CardContent>
                     </Card>

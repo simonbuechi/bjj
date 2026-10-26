@@ -9,6 +9,9 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['web-app-manifest-192x192.png', 'web-app-manifest-512x512.png'],
+      workbox: {
+        globIgnores: ['**/data/**']
+      },
       manifest: {
         id: 'bjj',
         name: 'BJJ Amigo',

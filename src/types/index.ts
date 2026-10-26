@@ -37,6 +37,27 @@ export interface UserProfile {
 
 export type SessionType = 'Regular class' | 'Private class' | 'Open mat' | 'Seminar' | 'Camp' | 'Competition';
 
+export interface LibraryClip {
+    id: string;
+    title: string;
+    family: string;
+    action: string;
+    start_pos: string;
+    end_pos: string;
+    perspective: string;
+    target: string;
+    gi_nogi: string;
+    difficulty: string;
+    duration: number;
+    summary: string;
+    cues: string[];
+    instructor: string;
+    course: string;
+    video_title: string;
+    thumb: string;
+    cdn_url: string;
+}
+
 export interface JournalEntry {
     id: string;
     userId: string;

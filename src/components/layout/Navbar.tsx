@@ -19,6 +19,7 @@ const Navbar = () => {
     };
 
     const pages = [
+        { title: 'Library', path: '/library' },
         { title: 'Techniques', path: '/techniques' },
         { title: 'Journal', path: '/journal' },
         { title: 'Profile', path: '/profile' }

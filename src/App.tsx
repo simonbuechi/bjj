@@ -6,6 +6,7 @@ import Layout from './components/layout/Layout';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import Home from './pages/Home';
 import Techniques from './pages/Techniques';
+import Library from './pages/Library';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Profile from './pages/Profile';
@@ -24,6 +25,7 @@ function App() {
             <Routes>
               <Route path="/" element={<Layout />}>
                 <Route index element={<Home />} />
+                <Route path="library" element={<Library />} />
                 <Route path="techniques" element={<Techniques />} />
                 <Route path="login" element={<Login />} />
                 <Route path="register" element={<Register />} />
