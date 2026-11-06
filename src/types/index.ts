@@ -33,6 +33,21 @@ export interface UserProfile {
     stripes: number; // 1-5
     notes: string;
     markedTechniques: Record<string, MarkedStatus>; // techniqueId -> status
+    markedClips?: Record<string, MarkedStatus>; // clipId -> status
+    libraryHistory?: LibraryWatchActivity[]; // Recent watch history log
+}
+
+export interface LibraryWatchActivity {
+    id: string;
+    clipId: string;
+    title: string;
+    series: string;
+    module?: string;
+    volume?: string;
+    instructor: string;
+    thumb?: string;
+    duration?: number;
+    watchedAt: string; // ISO string
 }
 
 export type SessionType = 'Regular class' | 'Private class' | 'Open mat' | 'Seminar' | 'Camp' | 'Competition';

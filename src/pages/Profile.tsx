@@ -3,9 +3,9 @@ import {
     Typography, Box, Container, Paper, TextField,
     Button, MenuItem, CircularProgress, Alert, Grid,
     FormControlLabel, Checkbox, FormGroup, FormLabel,
-    Dialog, DialogTitle, DialogContent, DialogActions, IconButton
+    Dialog, DialogTitle, DialogContent, DialogActions, IconButton, Chip
 } from '@mui/material';
-import { Favorite, School, MenuBook, Close, Edit, Logout } from '@mui/icons-material';
+import { Favorite, School, MenuBook, Close, Edit, Logout, FitnessCenter, History as HistoryIcon, ArrowForward } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { getUserProfile, createUserProfile, getTechniques } from '../services/db';
@@ -129,6 +129,11 @@ const Profile = () => {
     const favoriteTechs = getMarkedTechniques('favorite');
     const learningTechs = getMarkedTechniques('learning');
     const toLearnTechs = getMarkedTechniques('toLearn');
+
+    const libraryFavoritesCount = profile.markedClips ? Object.values(profile.markedClips).filter(s => s.favorite).length : 0;
+    const libraryLearningCount = profile.markedClips ? Object.values(profile.markedClips).filter(s => s.learning).length : 0;
+    const libraryToLearnCount = profile.markedClips ? Object.values(profile.markedClips).filter(s => s.toLearn).length : 0;
+    const libraryHistoryCount = profile.libraryHistory?.length || 0;
 
     return (
         <Container maxWidth="lg">
@@ -411,6 +416,54 @@ const Profile = () => {
                             expanded={toLearnExpanded}
                             onToggle={() => setToLearnExpanded(!toLearnExpanded)}
                         />
+
+                        {/* Library Study & Watch History Overview */}
+                        <Paper elevation={3} sx={{ p: 3, borderRadius: 2 }}>
+                            <Box display="flex" justifyContent="space-between" alignItems="center" mb={1.5}>
+                                <Typography variant="h6" display="flex" alignItems="center">
+                                    <FitnessCenter color="primary" sx={{ mr: 1 }} /> Library Tracking
+                                </Typography>
+                            </Box>
+                            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                                Study history and marked clips from the 6,500+ technique library.
+                            </Typography>
+                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mb: 2 }}>
+                                <Chip
+                                    icon={<Favorite sx={{ fontSize: '0.9rem !important', color: '#ff4081 !important' }} />}
+                                    label={`${libraryFavoritesCount} Favorites`}
+                                    size="small"
+                                    variant="outlined"
+                                />
+                                <Chip
+                                    icon={<School sx={{ fontSize: '0.9rem !important', color: '#64b5f6 !important' }} />}
+                                    label={`${libraryLearningCount} Learning`}
+                                    size="small"
+                                    variant="outlined"
+                                />
+                                <Chip
+                                    icon={<MenuBook sx={{ fontSize: '0.9rem !important', color: '#ba68c8 !important' }} />}
+                                    label={`${libraryToLearnCount} To Learn`}
+                                    size="small"
+                                    variant="outlined"
+                                />
+                                <Chip
+                                    icon={<HistoryIcon sx={{ fontSize: '0.9rem !important', color: '#4caf50 !important' }} />}
+                                    label={`${libraryHistoryCount} Watched`}
+                                    size="small"
+                                    variant="outlined"
+                                />
+                            </Box>
+                            <Button
+                                variant="contained"
+                                color="primary"
+                                fullWidth
+                                endIcon={<ArrowForward />}
+                                onClick={() => navigate('/library')}
+                                sx={{ textTransform: 'none', fontWeight: 600 }}
+                            >
+                                Open Video Library
+                            </Button>
+                        </Paper>
                     </Box>
                 </Grid>
             </Grid>

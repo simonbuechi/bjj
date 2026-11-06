@@ -36,12 +36,13 @@ const Home = () => {
 
                 setSessionsCount(sessionsData.length);
 
-                if (profileData?.markedTechniques) {
-                    const favorites = Object.values(profileData.markedTechniques).filter(status => status.favorite).length;
-                    setFavoriteCount(favorites);
-                } else {
-                    setFavoriteCount(0);
-                }
+                const techFavorites = profileData?.markedTechniques
+                    ? Object.values(profileData.markedTechniques).filter(status => status.favorite).length
+                    : 0;
+                const clipFavorites = profileData?.markedClips
+                    ? Object.values(profileData.markedClips).filter(status => status.favorite).length
+                    : 0;
+                setFavoriteCount(techFavorites + clipFavorites);
             } catch (err) {
                 console.error(err);
                 setError('Failed to load dashboard data.');

@@ -15,6 +15,7 @@ import {
     Dialog,
     DialogTitle,
     DialogContent,
+    DialogActions,
     IconButton,
     CircularProgress,
     Alert,
@@ -24,6 +25,11 @@ import {
     Tooltip,
     Badge,
     Divider,
+    Rating,
+    ToggleButton,
+    ToggleButtonGroup,
+    List,
+    Avatar,
     useTheme,
     useMediaQuery
 } from '@mui/material';
@@ -45,21 +51,93 @@ import {
     LocalOffer as LocalOfferIcon,
     SkipPrevious as SkipPreviousIcon,
     SkipNext as SkipNextIcon,
-    AccountTree as AccountTreeIcon
+    AccountTree as AccountTreeIcon,
+    Favorite as FavoriteIcon,
+    FavoriteBorder as FavoriteBorderIcon,
+    History as HistoryIcon,
+    Visibility as VisibilityIcon,
+    EditNote as EditNoteIcon,
+    DeleteOutline as DeleteOutlineIcon,
+    BookmarkAdded as BookmarkAddedIcon,
+    Flag as FlagIcon
 } from '@mui/icons-material';
-import type { LibraryClip } from '../types';
+import type { LibraryClip, UserProfile, MarkedStatus, LibraryWatchActivity } from '../types';
+import { useAuth } from '../context/AuthContext';
+import {
+    getUserProfile,
+    updateUserProfile,
+    recordLibraryWatchActivity,
+    clearLibraryWatchHistory,
+    removeLibraryWatchHistoryItem
+} from '../services/db';
+import MarkerIcons from '../components/techniques/MarkerIcons';
 
 type TranscriptSegment = [number, number, string]; // [startSec, endSec, text]
 
 const ITEMS_PER_PAGE = 24;
 
+const updateClipStatusHelper = (
+    currentProfile: UserProfile,
+    clipId: string,
+    statusUpdate: Partial<MarkedStatus>
+): Record<string, MarkedStatus> => {
+    const currentStatus = currentProfile.markedClips?.[clipId] || {};
+    const updatedStatus = { ...currentStatus, ...statusUpdate };
+
+    const isEmpty =
+        !updatedStatus.favorite &&
+        !updatedStatus.learning &&
+        !updatedStatus.toLearn &&
+        !updatedStatus.skillLevel &&
+        (!updatedStatus.notes || updatedStatus.notes.trim() === '');
+
+    const updatedMarked = { ...(currentProfile.markedClips || {}) };
+    if (isEmpty) {
+        delete updatedMarked[clipId];
+    } else {
+        updatedMarked[clipId] = updatedStatus;
+    }
+    return updatedMarked;
+};
+
+const formatRelativeTime = (isoString: string) => {
+    try {
+        const date = new Date(isoString);
+        const now = new Date();
+        const diffMs = now.getTime() - date.getTime();
+        const diffMins = Math.floor(diffMs / 60000);
+        const diffHours = Math.floor(diffMs / 3600000);
+        const diffDays = Math.floor(diffMs / 86400000);
+
+        if (diffMins < 1) return 'Just now';
+        if (diffMins < 60) return `${diffMins} min${diffMins > 1 ? 's' : ''} ago`;
+        if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
+        if (diffDays === 1) return 'Yesterday';
+        if (diffDays < 7) return `${diffDays} days ago`;
+        return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    } catch {
+        return isoString;
+    }
+};
+
 export default function Library() {
     const theme = useTheme();
     const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
+    const { currentUser } = useAuth();
 
     const [clips, setClips] = useState<LibraryClip[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+
+    // User Profile & Status state
+    const [profile, setProfile] = useState<UserProfile | null>(null);
+    const [clipNotes, setClipNotes] = useState<string>('');
+    const [isSavingNotes, setIsSavingNotes] = useState(false);
+
+    // Activity Log Dialog state
+    const [activityLogOpen, setActivityLogOpen] = useState(false);
+    const [activitySearch, setActivitySearch] = useState('');
+    const [isClearingHistory, setIsClearingHistory] = useState(false);
 
     // Search and Deep Hierarchy Filters
     const [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +152,9 @@ export default function Library() {
     const [selectedTag, setSelectedTag] = useState('all');
     const [selectedGiNoGi, setSelectedGiNoGi] = useState('all');
     const [selectedDifficulty, setSelectedDifficulty] = useState('all');
+    const [selectedMarkerStatus, setSelectedMarkerStatus] = useState<'all' | 'favorite' | 'learning' | 'toLearn' | 'hasNotes'>('all');
+    const [selectedSkillLevel, setSelectedSkillLevel] = useState<'all' | '1' | '2' | '3' | '4' | '5'>('all');
+    const [selectedWatchStatus, setSelectedWatchStatus] = useState<'all' | 'watched' | 'unwatched'>('all');
     const [sortBy, setSortBy] = useState<'curriculum' | 'title' | 'duration-asc' | 'duration-desc'>('curriculum');
     const [page, setPage] = useState(1);
 
@@ -94,6 +175,24 @@ export default function Library() {
     const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
     const activeSegmentRef = useRef<HTMLDivElement | null>(null);
     const listTopRef = useRef<HTMLDivElement>(null);
+
+    // Load User Profile
+    useEffect(() => {
+        if (!currentUser) {
+            setProfile(null);
+            return;
+        }
+        let isMounted = true;
+        getUserProfile(currentUser.uid)
+            .then((prof) => {
+                if (isMounted) setProfile(prof);
+            })
+            .catch((err) => console.error('Failed to load user profile in library:', err));
+
+        return () => {
+            isMounted = false;
+        };
+    }, [currentUser]);
 
     // Load Clips Catalog
     useEffect(() => {
@@ -175,6 +274,35 @@ export default function Library() {
         };
     }, [selectedClip]);
 
+    // Synchronize notes when selectedClip changes
+    useEffect(() => {
+        if (selectedClip && profile) {
+            setClipNotes(profile.markedClips?.[selectedClip.id]?.notes || '');
+        } else {
+            setClipNotes('');
+        }
+    }, [selectedClip, profile]);
+
+    // Automatically record watch activity when a clip is opened
+    const handleRecordWatch = useCallback(
+        async (clip: LibraryClip) => {
+            if (!currentUser) return;
+            try {
+                const updatedHistory = await recordLibraryWatchActivity(currentUser.uid, clip);
+                setProfile((prev) => (prev ? { ...prev, libraryHistory: updatedHistory } : null));
+            } catch (err) {
+                console.error('Failed to record watch activity:', err);
+            }
+        },
+        [currentUser]
+    );
+
+    useEffect(() => {
+        if (selectedClip && currentUser) {
+            handleRecordWatch(selectedClip);
+        }
+    }, [selectedClip, currentUser, handleRecordWatch]);
+
     // Generate WebVTT track for native video subtitles
     const vttTrackUrl = useMemo(() => {
         if (!transcriptSegments || transcriptSegments.length === 0) return null;
@@ -231,6 +359,86 @@ export default function Library() {
         if (videoRef.current) {
             videoRef.current.currentTime = startSec;
             videoRef.current.play().catch(() => {});
+        }
+    };
+
+    // Set of watched clip IDs for fast lookups
+    const watchedClipIds = useMemo(() => {
+        const set = new Set<string>();
+        profile?.libraryHistory?.forEach((item) => set.add(item.clipId));
+        return set;
+    }, [profile]);
+
+    // Status updates: favorite, learning, toLearn
+    const handleStatusToggle = async (key: 'favorite' | 'learning' | 'toLearn', targetClip?: LibraryClip) => {
+        const clipToUpdate = targetClip || selectedClip;
+        if (!currentUser || !clipToUpdate || !profile) return;
+
+        try {
+            const currentVal = profile.markedClips?.[clipToUpdate.id]?.[key];
+            const updatedMarked = updateClipStatusHelper(profile, clipToUpdate.id, { [key]: !currentVal });
+            setProfile({ ...profile, markedClips: updatedMarked });
+            await updateUserProfile(currentUser.uid, { markedClips: updatedMarked });
+        } catch (err) {
+            console.error('Failed to update status', err);
+        }
+    };
+
+    // Skill level rating update
+    const handleRatingChange = async (_event: React.SyntheticEvent, newValue: number | null) => {
+        if (!currentUser || !selectedClip || !profile) return;
+
+        try {
+            const updatedMarked = updateClipStatusHelper(profile, selectedClip.id, {
+                skillLevel: newValue === null ? undefined : newValue
+            });
+            setProfile({ ...profile, markedClips: updatedMarked });
+            await updateUserProfile(currentUser.uid, { markedClips: updatedMarked });
+        } catch (err) {
+            console.error('Failed to update rating', err);
+        }
+    };
+
+    // Save personal notes
+    const handleSaveNotes = async () => {
+        if (!currentUser || !selectedClip || !profile) return;
+        const currentNotes = profile.markedClips?.[selectedClip.id]?.notes || '';
+        if (clipNotes === currentNotes) return;
+
+        try {
+            setIsSavingNotes(true);
+            const updatedMarked = updateClipStatusHelper(profile, selectedClip.id, { notes: clipNotes });
+            setProfile({ ...profile, markedClips: updatedMarked });
+            await updateUserProfile(currentUser.uid, { markedClips: updatedMarked });
+        } catch (err) {
+            console.error('Failed to save notes', err);
+        } finally {
+            setIsSavingNotes(false);
+        }
+    };
+
+    // Remove single watch history item
+    const handleRemoveHistoryItem = async (clipId: string) => {
+        if (!currentUser) return;
+        try {
+            const updated = await removeLibraryWatchHistoryItem(currentUser.uid, clipId);
+            setProfile((prev) => (prev ? { ...prev, libraryHistory: updated } : null));
+        } catch (err) {
+            console.error('Failed to remove history item:', err);
+        }
+    };
+
+    // Clear entire watch history
+    const handleClearHistory = async () => {
+        if (!currentUser) return;
+        try {
+            setIsClearingHistory(true);
+            await clearLibraryWatchHistory(currentUser.uid);
+            setProfile((prev) => (prev ? { ...prev, libraryHistory: [] } : null));
+        } catch (err) {
+            console.error('Failed to clear watch history:', err);
+        } finally {
+            setIsClearingHistory(false);
         }
     };
 
@@ -293,6 +501,9 @@ export default function Library() {
         if (selectedTag !== 'all') count++;
         if (selectedGiNoGi !== 'all') count++;
         if (selectedDifficulty !== 'all') count++;
+        if (selectedMarkerStatus !== 'all') count++;
+        if (selectedSkillLevel !== 'all') count++;
+        if (selectedWatchStatus !== 'all') count++;
         if (sortBy !== 'curriculum') count++;
         return count;
     }, [
@@ -306,6 +517,9 @@ export default function Library() {
         selectedTag,
         selectedGiNoGi,
         selectedDifficulty,
+        selectedMarkerStatus,
+        selectedSkillLevel,
+        selectedWatchStatus,
         sortBy
     ]);
 
@@ -326,6 +540,28 @@ export default function Library() {
                 if (selectedGiNoGi !== 'all' && clip.gi_nogi !== selectedGiNoGi) return false;
                 if (selectedDifficulty !== 'all' && clip.difficulty !== selectedDifficulty) return false;
 
+                // Status & Marker Filters
+                if (selectedMarkerStatus !== 'all') {
+                    const status = profile?.markedClips?.[clip.id];
+                    if (selectedMarkerStatus === 'favorite' && !status?.favorite) return false;
+                    if (selectedMarkerStatus === 'learning' && !status?.learning) return false;
+                    if (selectedMarkerStatus === 'toLearn' && !status?.toLearn) return false;
+                    if (selectedMarkerStatus === 'hasNotes' && (!status?.notes || status.notes.trim() === '')) return false;
+                }
+
+                // Skill level filter
+                if (selectedSkillLevel !== 'all') {
+                    const status = profile?.markedClips?.[clip.id];
+                    if (!status || status.skillLevel !== Number(selectedSkillLevel)) return false;
+                }
+
+                // Watch status filter
+                if (selectedWatchStatus !== 'all') {
+                    const isWatched = watchedClipIds.has(clip.id);
+                    if (selectedWatchStatus === 'watched' && !isWatched) return false;
+                    if (selectedWatchStatus === 'unwatched' && isWatched) return false;
+                }
+
                 if (query) {
                     const matchTitle = clip.title.toLowerCase().includes(query);
                     const matchShort = (clip.short_desc || clip.summary || '').toLowerCase().includes(query);
@@ -339,6 +575,10 @@ export default function Library() {
                     const matchTags = clip.tags ? clip.tags.some((t) => t.toLowerCase().includes(query)) : false;
                     const matchCues = clip.cues.some((cue) => cue.toLowerCase().includes(query));
 
+                    // Match personal notes in search query as well!
+                    const personalNotes = profile?.markedClips?.[clip.id]?.notes || '';
+                    const matchNotes = personalNotes.toLowerCase().includes(query);
+
                     if (
                         !matchTitle &&
                         !matchShort &&
@@ -350,7 +590,8 @@ export default function Library() {
                         !matchSubPos &&
                         !matchInstructor &&
                         !matchTags &&
-                        !matchCues
+                        !matchCues &&
+                        !matchNotes
                     ) {
                         return false;
                     }
@@ -377,7 +618,12 @@ export default function Library() {
         selectedTag,
         selectedGiNoGi,
         selectedDifficulty,
-        sortBy
+        selectedMarkerStatus,
+        selectedSkillLevel,
+        selectedWatchStatus,
+        sortBy,
+        profile,
+        watchedClipIds
     ]);
 
     // Reset page to 1 when filters or query change
@@ -395,6 +641,9 @@ export default function Library() {
         selectedTag,
         selectedGiNoGi,
         selectedDifficulty,
+        selectedMarkerStatus,
+        selectedSkillLevel,
+        selectedWatchStatus,
         sortBy
     ]);
 
@@ -404,7 +653,7 @@ export default function Library() {
         return filteredClips.slice(start, start + ITEMS_PER_PAGE);
     }, [filteredClips, page]);
 
-    // Find Previous & Next clips in the current filtered list (or same volume) for seamless study
+    // Find Previous & Next clips in the current filtered list for seamless study
     const adjacentClips = useMemo(() => {
         if (!selectedClip) return { prev: null, next: null };
         const idx = filteredClips.findIndex((c) => c.id === selectedClip.id);
@@ -434,6 +683,9 @@ export default function Library() {
         setSelectedTag('all');
         setSelectedGiNoGi('all');
         setSelectedDifficulty('all');
+        setSelectedMarkerStatus('all');
+        setSelectedSkillLevel('all');
+        setSelectedWatchStatus('all');
         setSortBy('curriculum');
     };
 
@@ -457,17 +709,58 @@ export default function Library() {
         return transcriptSegments.filter(([_, __, text]) => text.toLowerCase().includes(q));
     }, [transcriptSegments, transcriptSearch]);
 
+    // Filtered activity log items
+    const filteredActivityLog = useMemo(() => {
+        const history = profile?.libraryHistory || [];
+        if (!activitySearch.trim()) return history;
+        const q = activitySearch.toLowerCase();
+        return history.filter(
+            (item) =>
+                item.title.toLowerCase().includes(q) ||
+                item.series.toLowerCase().includes(q) ||
+                item.instructor.toLowerCase().includes(q)
+        );
+    }, [profile?.libraryHistory, activitySearch]);
+
+    // Status of currently selected clip
+    const currentClipStatus = selectedClip && profile?.markedClips?.[selectedClip.id] ? profile.markedClips[selectedClip.id] : {};
+    const currentClipWatchInfo = useMemo(() => {
+        if (!selectedClip || !profile?.libraryHistory) return null;
+        return profile.libraryHistory.find((h) => h.clipId === selectedClip.id) || null;
+    }, [selectedClip, profile?.libraryHistory]);
+
     return (
         <Container maxWidth="xl" sx={{ py: 3 }} ref={listTopRef}>
             {/* Header */}
-            <Box sx={{ mb: 3 }}>
-                <Typography variant="h4" component="h1" fontWeight={700} gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                    <FitnessCenterIcon color="primary" fontSize="large" />
-                    BJJ Technique & Curriculum Library
-                </Typography>
-                <Typography variant="body1" color="text.secondary">
-                    Explore {clips.length > 0 ? `${clips.length.toLocaleString()} deeply structured instructional clips` : 'structured technique clips'} across 11 complete series by John Danaher, Gordon Ryan, Neil Melanson, Din Thomas, and Royce Gracie.
-                </Typography>
+            <Box sx={{ mb: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 2 }}>
+                <Box>
+                    <Typography variant="h4" component="h1" fontWeight={700} gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                        <FitnessCenterIcon color="primary" fontSize="large" />
+                        BJJ Technique & Curriculum Library
+                    </Typography>
+                    <Typography variant="body1" color="text.secondary">
+                        Explore {clips.length > 0 ? `${clips.length.toLocaleString()} deeply structured instructional clips` : 'structured technique clips'} across 11 complete series. Track your favorites, learning queue, skill mastery, and personal notes.
+                    </Typography>
+                </Box>
+
+                {/* Activity Log Button in Header */}
+                <Button
+                    variant="outlined"
+                    color="primary"
+                    startIcon={<HistoryIcon />}
+                    onClick={() => setActivityLogOpen(true)}
+                    sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
+                >
+                    Activity Log
+                    {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
+                        <Chip
+                            label={profile.libraryHistory.length}
+                            size="small"
+                            color="primary"
+                            sx={{ ml: 1, height: 20, fontSize: '0.72rem', fontWeight: 700 }}
+                        />
+                    )}
+                </Button>
             </Box>
 
             {/* Error Display */}
@@ -483,7 +776,7 @@ export default function Library() {
                     <TextField
                         fullWidth
                         size="medium"
-                        placeholder="Search by technique, series, module, sub-position, mechanic tag, or spoken cue..."
+                        placeholder="Search by technique, series, module, sub-position, mechanic tag, personal notes, or spoken cue..."
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         InputProps={{
@@ -532,6 +825,20 @@ export default function Library() {
                         <Typography variant="caption" color="text.secondary" fontWeight={600}>
                             Active Filters:
                         </Typography>
+                        {selectedMarkerStatus !== 'all' && (
+                            <Chip
+                                size="small"
+                                label={`Status: ${selectedMarkerStatus === 'favorite' ? 'Favorites' : selectedMarkerStatus === 'learning' ? 'Learning' : selectedMarkerStatus === 'toLearn' ? 'To Learn' : 'Has Notes'}`}
+                                onDelete={() => setSelectedMarkerStatus('all')}
+                                color="secondary"
+                            />
+                        )}
+                        {selectedSkillLevel !== 'all' && (
+                            <Chip size="small" label={`Skill: ${selectedSkillLevel} Stars`} onDelete={() => setSelectedSkillLevel('all')} color="primary" />
+                        )}
+                        {selectedWatchStatus !== 'all' && (
+                            <Chip size="small" label={`Watched: ${selectedWatchStatus}`} onDelete={() => setSelectedWatchStatus('all')} color="primary" variant="outlined" />
+                        )}
                         {selectedSeries !== 'all' && (
                             <Chip size="small" label={`Series: ${selectedSeries}`} onDelete={() => { setSelectedSeries('all'); setSelectedModule('all'); }} color="primary" variant="outlined" />
                         )}
@@ -568,6 +875,65 @@ export default function Library() {
                 {/* Expanded Filters Panel (hidden by default) */}
                 {filtersExpanded && (
                     <Box sx={{ pt: 2.5, mt: 2, borderTop: 1, borderColor: 'divider' }}>
+                        {/* Personal Tracking Filters */}
+                        <Typography variant="caption" color="primary" fontWeight={700} sx={{ display: 'block', mb: 1.5, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                            My Study Tracking & Status Filters
+                        </Typography>
+                        <Grid container spacing={2} sx={{ mb: 2.5 }}>
+                            <Grid size={{ xs: 12, sm: 4, md: 4 }}>
+                                <TextField
+                                    select
+                                    fullWidth
+                                    size="small"
+                                    label="My Status"
+                                    value={selectedMarkerStatus}
+                                    onChange={(e) => setSelectedMarkerStatus(e.target.value as any)}
+                                >
+                                    <MenuItem value="all">All Statuses</MenuItem>
+                                    <MenuItem value="favorite">Favorites ❤️</MenuItem>
+                                    <MenuItem value="learning">Currently Learning 🎓</MenuItem>
+                                    <MenuItem value="toLearn">To Learn 📖</MenuItem>
+                                    <MenuItem value="hasNotes">Has Personal Notes 📝</MenuItem>
+                                </TextField>
+                            </Grid>
+
+                            <Grid size={{ xs: 6, sm: 4, md: 4 }}>
+                                <TextField
+                                    select
+                                    fullWidth
+                                    size="small"
+                                    label="My Skill Mastery"
+                                    value={selectedSkillLevel}
+                                    onChange={(e) => setSelectedSkillLevel(e.target.value as any)}
+                                >
+                                    <MenuItem value="all">All Skill Levels</MenuItem>
+                                    <MenuItem value="1">⭐ 1 Star (Novice)</MenuItem>
+                                    <MenuItem value="2">⭐⭐ 2 Stars (Familiar)</MenuItem>
+                                    <MenuItem value="3">⭐⭐⭐ 3 Stars (Competent)</MenuItem>
+                                    <MenuItem value="4">⭐⭐⭐⭐ 4 Stars (Proficient)</MenuItem>
+                                    <MenuItem value="5">⭐⭐⭐⭐⭐ 5 Stars (Mastered)</MenuItem>
+                                </TextField>
+                            </Grid>
+
+                            <Grid size={{ xs: 6, sm: 4, md: 4 }}>
+                                <TextField
+                                    select
+                                    fullWidth
+                                    size="small"
+                                    label="Watch Status"
+                                    value={selectedWatchStatus}
+                                    onChange={(e) => setSelectedWatchStatus(e.target.value as any)}
+                                >
+                                    <MenuItem value="all">All (Watched & Unwatched)</MenuItem>
+                                    <MenuItem value="watched">Watched Clips ({watchedClipIds.size})</MenuItem>
+                                    <MenuItem value="unwatched">Unwatched Clips</MenuItem>
+                                </TextField>
+                            </Grid>
+                        </Grid>
+
+                        <Divider sx={{ mb: 2 }} />
+
+                        {/* Curriculum Hierarchy & Technical Taxonomy */}
                         <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ display: 'block', mb: 1.5, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                             Curriculum Hierarchy & Technical Taxonomy
                         </Typography>
@@ -839,223 +1205,277 @@ export default function Library() {
             {/* Clips Grid */}
             {!loading && filteredClips.length > 0 && (
                 <Grid container spacing={2.5}>
-                    {paginatedClips.map((clip) => (
-                        <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={clip.id}>
-                            <Card
-                                sx={{
-                                    height: '100%',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    borderRadius: 2,
-                                    transition: 'transform 0.18s ease-in-out, box-shadow 0.18s ease-in-out',
-                                    cursor: 'pointer',
-                                    overflow: 'hidden',
-                                    '&:hover': {
-                                        transform: 'translateY(-4px)',
-                                        boxShadow: 6,
-                                        '& .play-overlay': {
-                                            opacity: 1
-                                        }
-                                    }
-                                }}
-                                onClick={() => setSelectedClip(clip)}
-                            >
-                                {/* Thumbnail Container */}
-                                <Box sx={{ position: 'relative', pt: '56.25%', bgcolor: 'black' }}>
-                                    <CardMedia
-                                        component="img"
-                                        image={clip.thumb || `${import.meta.env.BASE_URL}logo.webp`}
-                                        alt={clip.title}
-                                        loading="lazy"
-                                        sx={{
-                                            position: 'absolute',
-                                            top: 0,
-                                            left: 0,
-                                            width: '100%',
-                                            height: '100%',
-                                            objectFit: 'cover'
-                                        }}
-                                        onError={(e: any) => {
-                                            e.currentTarget.src = `${import.meta.env.BASE_URL}logo.webp`;
-                                        }}
-                                    />
+                    {paginatedClips.map((clip) => {
+                        const clipStatus = profile?.markedClips?.[clip.id];
+                        const isWatched = watchedClipIds.has(clip.id);
 
-                                    {/* Play Button Overlay */}
-                                    <Box
-                                        className="play-overlay"
-                                        sx={{
-                                            position: 'absolute',
-                                            top: 0,
-                                            left: 0,
-                                            right: 0,
-                                            bottom: 0,
-                                            bgcolor: 'rgba(0,0,0,0.38)',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            opacity: 0,
-                                            transition: 'opacity 0.2s ease-in-out'
-                                        }}
-                                    >
-                                        <Box
+                        return (
+                            <Grid size={{ xs: 12, sm: 6, md: 4, lg: 3 }} key={clip.id}>
+                                <Card
+                                    sx={{
+                                        height: '100%',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        borderRadius: 2,
+                                        transition: 'transform 0.18s ease-in-out, box-shadow 0.18s ease-in-out',
+                                        cursor: 'pointer',
+                                        overflow: 'hidden',
+                                        position: 'relative',
+                                        '&:hover': {
+                                            transform: 'translateY(-4px)',
+                                            boxShadow: 6,
+                                            '& .play-overlay': {
+                                                opacity: 1
+                                            }
+                                        }
+                                    }}
+                                    onClick={() => setSelectedClip(clip)}
+                                >
+                                    {/* Thumbnail Container */}
+                                    <Box sx={{ position: 'relative', pt: '56.25%', bgcolor: 'black' }}>
+                                        <CardMedia
+                                            component="img"
+                                            image={clip.thumb || `${import.meta.env.BASE_URL}logo.webp`}
+                                            alt={clip.title}
+                                            loading="lazy"
                                             sx={{
-                                                width: 48,
-                                                height: 48,
-                                                borderRadius: '50%',
-                                                bgcolor: 'primary.main',
+                                                position: 'absolute',
+                                                top: 0,
+                                                left: 0,
+                                                width: '100%',
+                                                height: '100%',
+                                                objectFit: 'cover'
+                                            }}
+                                            onError={(e: any) => {
+                                                e.currentTarget.src = `${import.meta.env.BASE_URL}logo.webp`;
+                                            }}
+                                        />
+
+                                        {/* Play Button Overlay */}
+                                        <Box
+                                            className="play-overlay"
+                                            sx={{
+                                                position: 'absolute',
+                                                top: 0,
+                                                left: 0,
+                                                right: 0,
+                                                bottom: 0,
+                                                bgcolor: 'rgba(0,0,0,0.38)',
                                                 display: 'flex',
                                                 alignItems: 'center',
                                                 justifyContent: 'center',
-                                                color: 'white',
-                                                boxShadow: 3
+                                                opacity: 0,
+                                                transition: 'opacity 0.2s ease-in-out'
                                             }}
                                         >
-                                            <PlayArrowIcon fontSize="large" />
+                                            <Box
+                                                sx={{
+                                                    width: 48,
+                                                    height: 48,
+                                                    borderRadius: '50%',
+                                                    bgcolor: 'primary.main',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    color: 'white',
+                                                    boxShadow: 3
+                                                }}
+                                            >
+                                                <PlayArrowIcon fontSize="large" />
+                                            </Box>
+                                        </Box>
+
+                                        {/* Part & Duration Badge */}
+                                        <Chip
+                                            icon={<TimerIcon sx={{ fontSize: '0.8rem !important', color: 'white !important' }} />}
+                                            label={
+                                                clip.part_index && clip.total_parts
+                                                    ? `Pt. ${clip.part_index}/${clip.total_parts} · ${formatDuration(clip.duration)}`
+                                                    : formatDuration(clip.duration)
+                                            }
+                                            size="small"
+                                            sx={{
+                                                position: 'absolute',
+                                                bottom: 8,
+                                                right: 8,
+                                                bgcolor: 'rgba(0,0,0,0.82)',
+                                                color: 'white',
+                                                fontWeight: 600,
+                                                fontSize: '0.7rem',
+                                                height: 22,
+                                                backdropFilter: 'blur(4px)'
+                                            }}
+                                        />
+
+                                        {/* Gi / No-Gi Chip */}
+                                        <Chip
+                                            label={clip.gi_nogi}
+                                            size="small"
+                                            sx={{
+                                                position: 'absolute',
+                                                top: 8,
+                                                left: 8,
+                                                bgcolor:
+                                                    clip.gi_nogi === 'Gi'
+                                                        ? 'rgba(25, 118, 210, 0.92)'
+                                                        : clip.gi_nogi === 'No-Gi'
+                                                        ? 'rgba(156, 39, 176, 0.92)'
+                                                        : 'rgba(46, 125, 50, 0.92)',
+                                                color: 'white',
+                                                fontWeight: 600,
+                                                fontSize: '0.7rem',
+                                                height: 22
+                                            }}
+                                        />
+
+                                        {/* Top-Right Quick Markers & Favorite Button */}
+                                        <Box
+                                            sx={{
+                                                position: 'absolute',
+                                                top: 6,
+                                                right: 6,
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: 0.5,
+                                                bgcolor: 'rgba(0,0,0,0.5)',
+                                                borderRadius: 10,
+                                                px: 0.75,
+                                                py: 0.25,
+                                                backdropFilter: 'blur(4px)'
+                                            }}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            {isWatched && (
+                                                <Tooltip title="You have watched this clip">
+                                                    <VisibilityIcon sx={{ color: '#4caf50', fontSize: '1rem' }} />
+                                                </Tooltip>
+                                            )}
+                                            {clipStatus && <MarkerIcons status={clipStatus} withShadow size="small" />}
+                                            <Tooltip title={clipStatus?.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
+                                                <IconButton
+                                                    size="small"
+                                                    onClick={() => handleStatusToggle('favorite', clip)}
+                                                    sx={{
+                                                        p: 0.25,
+                                                        color: clipStatus?.favorite ? '#ff4081' : 'rgba(255,255,255,0.7)',
+                                                        '&:hover': { color: '#ff4081' }
+                                                    }}
+                                                >
+                                                    {clipStatus?.favorite ? <FavoriteIcon sx={{ fontSize: '1.05rem' }} /> : <FavoriteBorderIcon sx={{ fontSize: '1.05rem' }} />}
+                                                </IconButton>
+                                            </Tooltip>
                                         </Box>
                                     </Box>
 
-                                    {/* Part & Duration Badge */}
-                                    <Chip
-                                        icon={<TimerIcon sx={{ fontSize: '0.8rem !important', color: 'white !important' }} />}
-                                        label={
-                                            clip.part_index && clip.total_parts
-                                                ? `Pt. ${clip.part_index}/${clip.total_parts} · ${formatDuration(clip.duration)}`
-                                                : formatDuration(clip.duration)
-                                        }
-                                        size="small"
-                                        sx={{
-                                            position: 'absolute',
-                                            bottom: 8,
-                                            right: 8,
-                                            bgcolor: 'rgba(0,0,0,0.82)',
-                                            color: 'white',
-                                            fontWeight: 600,
-                                            fontSize: '0.7rem',
-                                            height: 22,
-                                            backdropFilter: 'blur(4px)'
-                                        }}
-                                    />
-
-                                    {/* Gi / No-Gi Chip */}
-                                    <Chip
-                                        label={clip.gi_nogi}
-                                        size="small"
-                                        sx={{
-                                            position: 'absolute',
-                                            top: 8,
-                                            left: 8,
-                                            bgcolor:
-                                                clip.gi_nogi === 'Gi'
-                                                    ? 'rgba(25, 118, 210, 0.92)'
-                                                    : clip.gi_nogi === 'No-Gi'
-                                                    ? 'rgba(156, 39, 176, 0.92)'
-                                                    : 'rgba(46, 125, 50, 0.92)',
-                                            color: 'white',
-                                            fontWeight: 600,
-                                            fontSize: '0.7rem',
-                                            height: 22
-                                        }}
-                                    />
-                                </Box>
-
-                                {/* Card Content */}
-                                <CardContent sx={{ flexGrow: 1, p: 2, display: 'flex', flexDirection: 'column' }}>
-                                    {/* Series & Module Curriculum Breadcrumb */}
-                                    <Typography
-                                        variant="caption"
-                                        color="primary"
-                                        fontWeight={700}
-                                        noWrap
-                                        sx={{ display: 'block', mb: 0.5, fontSize: '0.7rem', letterSpacing: 0.2 }}
-                                    >
-                                        {clip.series} • {clip.module}
-                                    </Typography>
-
-                                    {/* Clean Title */}
-                                    <Typography
-                                        variant="subtitle1"
-                                        component="h2"
-                                        fontWeight={700}
-                                        sx={{
-                                            fontSize: '0.92rem',
-                                            lineHeight: 1.3,
-                                            mb: 0.75,
-                                            display: '-webkit-box',
-                                            WebkitLineClamp: 2,
-                                            WebkitBoxOrient: 'vertical',
-                                            overflow: 'hidden'
-                                        }}
-                                    >
-                                        {clip.title}
-                                    </Typography>
-
-                                    {/* Instructor, Position & Action Badges */}
-                                    <Stack direction="row" spacing={0.5} sx={{ mb: 1, flexWrap: 'wrap', gap: 0.5 }}>
-                                        <Chip
-                                            icon={<SchoolIcon sx={{ fontSize: '0.8rem !important' }} />}
-                                            label={clip.instructor}
-                                            size="small"
-                                            variant="outlined"
-                                            sx={{ fontSize: '0.68rem', height: 20 }}
-                                        />
-                                        <Chip
-                                            label={clip.start_pos}
-                                            size="small"
-                                            color="default"
-                                            sx={{ fontSize: '0.68rem', height: 20, fontWeight: 600 }}
-                                        />
-                                        <Chip
-                                            label={clip.action}
-                                            size="small"
+                                    {/* Card Content */}
+                                    <CardContent sx={{ flexGrow: 1, p: 2, display: 'flex', flexDirection: 'column' }}>
+                                        {/* Series & Module Curriculum Breadcrumb */}
+                                        <Typography
+                                            variant="caption"
                                             color="primary"
-                                            variant="outlined"
-                                            sx={{ fontSize: '0.68rem', height: 20 }}
-                                        />
-                                    </Stack>
+                                            fontWeight={700}
+                                            noWrap
+                                            sx={{ display: 'block', mb: 0.5, fontSize: '0.7rem', letterSpacing: 0.2 }}
+                                        >
+                                            {clip.series} • {clip.module}
+                                        </Typography>
 
-                                    {/* Short Description */}
-                                    <Typography
-                                        variant="body2"
-                                        color="text.secondary"
-                                        sx={{
-                                            fontSize: '0.78rem',
-                                            lineHeight: 1.45,
-                                            display: '-webkit-box',
-                                            WebkitLineClamp: 3,
-                                            WebkitBoxOrient: 'vertical',
-                                            overflow: 'hidden',
-                                            mb: 1.25
-                                        }}
-                                    >
-                                        {clip.short_desc || clip.summary}
-                                    </Typography>
+                                        {/* Clean Title */}
+                                        <Typography
+                                            variant="subtitle1"
+                                            component="h2"
+                                            fontWeight={700}
+                                            sx={{
+                                                fontSize: '0.92rem',
+                                                lineHeight: 1.3,
+                                                mb: 0.75,
+                                                display: '-webkit-box',
+                                                WebkitLineClamp: 2,
+                                                WebkitBoxOrient: 'vertical',
+                                                overflow: 'hidden'
+                                            }}
+                                        >
+                                            {clip.title}
+                                        </Typography>
 
-                                    {/* Specific Mechanic Tags */}
-                                    {clip.tags && clip.tags.length > 0 && (
-                                        <Stack direction="row" sx={{ mt: 'auto', pt: 0.5, flexWrap: 'wrap', gap: 0.5 }}>
-                                            {clip.tags.slice(0, 3).map((tag) => (
-                                                <Chip
-                                                    key={tag}
-                                                    label={tag}
-                                                    size="small"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setSelectedTag(tag);
-                                                    }}
-                                                    sx={{
-                                                        fontSize: '0.65rem',
-                                                        height: 19,
-                                                        bgcolor: (th) => th.palette.action.hover,
-                                                        '&:hover': { bgcolor: 'primary.main', color: 'white' }
-                                                    }}
-                                                />
-                                            ))}
+                                        {/* Instructor, Position & Action Badges */}
+                                        <Stack direction="row" spacing={0.5} sx={{ mb: 1, flexWrap: 'wrap', gap: 0.5 }}>
+                                            <Chip
+                                                icon={<SchoolIcon sx={{ fontSize: '0.8rem !important' }} />}
+                                                label={clip.instructor}
+                                                size="small"
+                                                variant="outlined"
+                                                sx={{ fontSize: '0.68rem', height: 20 }}
+                                            />
+                                            <Chip
+                                                label={clip.start_pos}
+                                                size="small"
+                                                color="default"
+                                                sx={{ fontSize: '0.68rem', height: 20, fontWeight: 600 }}
+                                            />
+                                            <Chip
+                                                label={clip.action}
+                                                size="small"
+                                                color="primary"
+                                                variant="outlined"
+                                                sx={{ fontSize: '0.68rem', height: 20 }}
+                                            />
                                         </Stack>
-                                    )}
-                                </CardContent>
-                            </Card>
-                        </Grid>
-                    ))}
+
+                                        {/* Short Description */}
+                                        <Typography
+                                            variant="body2"
+                                            color="text.secondary"
+                                            sx={{
+                                                fontSize: '0.78rem',
+                                                lineHeight: 1.45,
+                                                display: '-webkit-box',
+                                                WebkitLineClamp: 2,
+                                                WebkitBoxOrient: 'vertical',
+                                                overflow: 'hidden',
+                                                mb: 1.25
+                                            }}
+                                        >
+                                            {clip.short_desc || clip.summary}
+                                        </Typography>
+
+                                        {/* Personal Notes Indicator on card if present */}
+                                        {clipStatus?.notes && (
+                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                                                <EditNoteIcon color="primary" sx={{ fontSize: '0.95rem' }} />
+                                                <Typography variant="caption" color="primary" fontWeight={600} noWrap sx={{ fontStyle: 'italic', maxWidth: '90%' }}>
+                                                    "{clipStatus.notes}"
+                                                </Typography>
+                                            </Box>
+                                        )}
+
+                                        {/* Specific Mechanic Tags */}
+                                        {clip.tags && clip.tags.length > 0 && (
+                                            <Stack direction="row" sx={{ mt: 'auto', pt: 0.5, flexWrap: 'wrap', gap: 0.5 }}>
+                                                {clip.tags.slice(0, 3).map((tag) => (
+                                                    <Chip
+                                                        key={tag}
+                                                        label={tag}
+                                                        size="small"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setSelectedTag(tag);
+                                                        }}
+                                                        sx={{
+                                                            fontSize: '0.65rem',
+                                                            height: 19,
+                                                            bgcolor: (th) => th.palette.action.hover,
+                                                            '&:hover': { bgcolor: 'primary.main', color: 'white' }
+                                                        }}
+                                                    />
+                                                ))}
+                                            </Stack>
+                                        )}
+                                    </CardContent>
+                                </Card>
+                            </Grid>
+                        );
+                    })}
                 </Grid>
             )}
 
@@ -1297,6 +1717,168 @@ export default function Library() {
                                     </Stack>
                                 )}
 
+                                {/* User Progress & Study Section (Favorite, Learning, To Learn, Skill Level, Notes) */}
+                                <Paper
+                                    variant="outlined"
+                                    sx={{
+                                        p: 2,
+                                        mb: 2.5,
+                                        borderRadius: 2,
+                                        bgcolor: (th) => (th.palette.mode === 'dark' ? 'rgba(255,255,255,0.03)' : '#fdfdfe'),
+                                        border: 1,
+                                        borderColor: 'divider'
+                                    }}
+                                >
+                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
+                                        <Typography variant="subtitle2" fontWeight={700} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                            <BookmarkAddedIcon color="primary" fontSize="small" />
+                                            My Study & Progress
+                                        </Typography>
+
+                                        {currentClipWatchInfo && (
+                                            <Chip
+                                                icon={<VisibilityIcon sx={{ fontSize: '0.85rem !important', color: '#4caf50 !important' }} />}
+                                                label={`Watched ${formatRelativeTime(currentClipWatchInfo.watchedAt)}`}
+                                                size="small"
+                                                variant="outlined"
+                                                sx={{ fontSize: '0.7rem', height: 22, borderColor: '#4caf50', color: 'text.secondary' }}
+                                            />
+                                        )}
+                                    </Box>
+
+                                    {/* Toggle buttons for Favorite, Currently Learning, To Learn */}
+                                    <ToggleButtonGroup
+                                        fullWidth
+                                        size="small"
+                                        sx={{
+                                            mb: 2,
+                                            '& .MuiToggleButton-root': {
+                                                py: 0.8,
+                                                px: 1.5,
+                                                textTransform: 'none',
+                                                fontWeight: 600,
+                                                fontSize: '0.82rem',
+                                                borderRadius: 1.5,
+                                                border: '1px solid',
+                                                borderColor: 'divider'
+                                            }
+                                        }}
+                                    >
+                                        <ToggleButton
+                                            value="favorite"
+                                            selected={!!currentClipStatus.favorite}
+                                            onChange={() => handleStatusToggle('favorite')}
+                                            sx={{
+                                                '&.Mui-selected': {
+                                                    bgcolor: '#D7195F',
+                                                    color: 'white',
+                                                    borderColor: '#D7195F',
+                                                    '&:hover': { bgcolor: '#c21553' },
+                                                    '& .MuiSvgIcon-root': { color: 'white' }
+                                                }
+                                            }}
+                                        >
+                                            <FavoriteIcon sx={{ mr: 0.75, fontSize: 18 }} />
+                                            Favorite
+                                            {currentClipStatus.favorite && <FlagIcon sx={{ ml: 'auto', fontSize: 16 }} />}
+                                        </ToggleButton>
+
+                                        <ToggleButton
+                                            value="learning"
+                                            selected={!!currentClipStatus.learning}
+                                            onChange={() => handleStatusToggle('learning')}
+                                            sx={{
+                                                '&.Mui-selected': {
+                                                    bgcolor: '#B21E84',
+                                                    color: 'white',
+                                                    borderColor: '#B21E84',
+                                                    '&:hover': { bgcolor: '#9c1873' },
+                                                    '& .MuiSvgIcon-root': { color: 'white' }
+                                                }
+                                            }}
+                                        >
+                                            <SchoolIcon sx={{ mr: 0.75, fontSize: 18 }} />
+                                            Currently Learning
+                                            {currentClipStatus.learning && <FlagIcon sx={{ ml: 'auto', fontSize: 16 }} />}
+                                        </ToggleButton>
+
+                                        <ToggleButton
+                                            value="toLearn"
+                                            selected={!!currentClipStatus.toLearn}
+                                            onChange={() => handleStatusToggle('toLearn')}
+                                            sx={{
+                                                '&.Mui-selected': {
+                                                    bgcolor: '#9123A6',
+                                                    color: 'white',
+                                                    borderColor: '#9123A6',
+                                                    '&:hover': { bgcolor: '#7b1d8d' },
+                                                    '& .MuiSvgIcon-root': { color: 'white' }
+                                                }
+                                            }}
+                                        >
+                                            <MenuBookIcon sx={{ mr: 0.75, fontSize: 18 }} />
+                                            To Learn
+                                            {currentClipStatus.toLearn && <FlagIcon sx={{ ml: 'auto', fontSize: 16 }} />}
+                                        </ToggleButton>
+                                    </ToggleButtonGroup>
+
+                                    {/* Skill Level Mastery Rating */}
+                                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+                                        <Typography variant="body2" fontWeight={600} color="text.secondary">
+                                            My Skill Mastery:
+                                        </Typography>
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                            <Rating
+                                                name="clip-skill-level"
+                                                value={currentClipStatus.skillLevel || 0}
+                                                onChange={handleRatingChange}
+                                                size="medium"
+                                            />
+                                            {currentClipStatus.skillLevel ? (
+                                                <Typography variant="caption" color="primary" fontWeight={700}>
+                                                    {currentClipStatus.skillLevel}/5 Stars
+                                                </Typography>
+                                            ) : (
+                                                <Typography variant="caption" color="text.disabled">
+                                                    Not rated yet
+                                                </Typography>
+                                            )}
+                                        </Box>
+                                    </Box>
+
+                                    <Divider sx={{ mb: 1.5 }} />
+
+                                    {/* Personal Notes */}
+                                    <Box>
+                                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.75 }}>
+                                            <Typography variant="body2" fontWeight={600} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                                                <EditNoteIcon fontSize="small" color="primary" />
+                                                My Personal Notes
+                                            </Typography>
+                                            {isSavingNotes && <CircularProgress size={16} />}
+                                        </Box>
+                                        <TextField
+                                            multiline
+                                            rows={2.5}
+                                            fullWidth
+                                            size="small"
+                                            placeholder="Add your personal notes, grip adjustments, training partner cues, or sparring takeaways for this clip..."
+                                            value={clipNotes}
+                                            onChange={(e) => setClipNotes(e.target.value)}
+                                            onBlur={handleSaveNotes}
+                                            sx={{
+                                                '& .MuiOutlinedInput-root': {
+                                                    bgcolor: (th) => th.palette.background.paper,
+                                                    fontSize: '0.85rem'
+                                                }
+                                            }}
+                                        />
+                                        <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block' }}>
+                                            Notes are private to you and save automatically when you click outside.
+                                        </Typography>
+                                    </Box>
+                                </Paper>
+
                                 {/* Short Overview Callout */}
                                 <Paper
                                     variant="outlined"
@@ -1532,6 +2114,184 @@ export default function Library() {
                             )}
                         </DialogContent>
                     </>
+                )}
+            </Dialog>
+
+            {/* Watch Activity Log Dialog */}
+            <Dialog
+                open={activityLogOpen}
+                onClose={() => setActivityLogOpen(false)}
+                maxWidth="md"
+                fullWidth
+                PaperProps={{
+                    sx: { borderRadius: 3, maxHeight: '85vh' }
+                }}
+            >
+                <DialogTitle
+                    sx={{
+                        m: 0,
+                        p: 2.5,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        borderBottom: 1,
+                        borderColor: 'divider'
+                    }}
+                >
+                    <Box>
+                        <Typography variant="h6" fontWeight={700} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <HistoryIcon color="primary" />
+                            Library Watch Activity Log
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                            {profile?.libraryHistory?.length
+                                ? `You have opened and watched ${profile.libraryHistory.length} instructional clips.`
+                                : 'No clips watched yet.'}
+                        </Typography>
+                    </Box>
+                    <IconButton size="small" onClick={() => setActivityLogOpen(false)}>
+                        <CloseIcon />
+                    </IconButton>
+                </DialogTitle>
+
+                <DialogContent sx={{ p: 2.5 }}>
+                    {/* Search inside history */}
+                    {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
+                        <TextField
+                            fullWidth
+                            size="small"
+                            placeholder="Filter watched clips by title, series, or instructor..."
+                            value={activitySearch}
+                            onChange={(e) => setActivitySearch(e.target.value)}
+                            sx={{ mb: 2 }}
+                            InputProps={{
+                                startAdornment: (
+                                    <InputAdornment position="start">
+                                        <SearchIcon fontSize="small" color="action" />
+                                    </InputAdornment>
+                                ),
+                                endAdornment: activitySearch ? (
+                                    <InputAdornment position="end">
+                                        <IconButton size="small" onClick={() => setActivitySearch('')}>
+                                            <ClearIcon fontSize="small" />
+                                        </IconButton>
+                                    </InputAdornment>
+                                ) : null
+                            }}
+                        />
+                    )}
+
+                    {(!profile?.libraryHistory || profile.libraryHistory.length === 0) && (
+                        <Box sx={{ py: 6, textAlign: 'center' }}>
+                            <HistoryIcon sx={{ fontSize: 56, color: 'text.disabled', mb: 1.5 }} />
+                            <Typography variant="subtitle1" fontWeight={600} gutterBottom>
+                                No Watch Activity Recorded Yet
+                            </Typography>
+                            <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 420, mx: 'auto' }}>
+                                Whenever you open and watch any technique clip in the library, it will automatically appear here with timestamps so you can easily review your study path.
+                            </Typography>
+                        </Box>
+                    )}
+
+                    {filteredActivityLog.length > 0 && (
+                        <List disablePadding sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                            {filteredActivityLog.map((activity: LibraryWatchActivity) => {
+                                const matchingClip = clips.find((c) => c.id === activity.clipId);
+
+                                return (
+                                    <Paper
+                                        key={activity.id}
+                                        variant="outlined"
+                                        sx={{
+                                            p: 1.5,
+                                            borderRadius: 2,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            transition: 'all 0.15s ease-in-out',
+                                            '&:hover': {
+                                                bgcolor: 'action.hover',
+                                                borderColor: 'primary.light'
+                                            }
+                                        }}
+                                    >
+                                        <Box
+                                            sx={{ display: 'flex', alignItems: 'center', gap: 2, flexGrow: 1, minWidth: 0, cursor: 'pointer' }}
+                                            onClick={() => {
+                                                if (matchingClip) {
+                                                    setSelectedClip(matchingClip);
+                                                    setActivityLogOpen(false);
+                                                }
+                                            }}
+                                        >
+                                            <Avatar
+                                                variant="rounded"
+                                                src={activity.thumb}
+                                                sx={{ width: 72, height: 48, bgcolor: 'black', flexShrink: 0 }}
+                                            >
+                                                <PlayArrowIcon />
+                                            </Avatar>
+                                            <Box sx={{ minWidth: 0, overflow: 'hidden' }}>
+                                                <Typography variant="subtitle2" fontWeight={700} noWrap sx={{ lineHeight: 1.3 }}>
+                                                    {activity.title}
+                                                </Typography>
+                                                <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                                                    {activity.series} • {activity.instructor}
+                                                </Typography>
+                                                <Typography variant="caption" color="primary" sx={{ fontWeight: 600 }}>
+                                                    Watched {formatRelativeTime(activity.watchedAt)}
+                                                </Typography>
+                                            </Box>
+                                        </Box>
+
+                                        <Stack direction="row" spacing={1} sx={{ ml: 2, flexShrink: 0 }}>
+                                            <Button
+                                                size="small"
+                                                variant="outlined"
+                                                color="primary"
+                                                startIcon={<PlayArrowIcon />}
+                                                onClick={() => {
+                                                    if (matchingClip) {
+                                                        setSelectedClip(matchingClip);
+                                                        setActivityLogOpen(false);
+                                                    }
+                                                }}
+                                                sx={{ textTransform: 'none', fontWeight: 600 }}
+                                            >
+                                                Watch
+                                            </Button>
+                                            <Tooltip title="Remove from watch history">
+                                                <IconButton
+                                                    size="small"
+                                                    color="default"
+                                                    onClick={() => handleRemoveHistoryItem(activity.clipId)}
+                                                >
+                                                    <DeleteOutlineIcon fontSize="small" />
+                                                </IconButton>
+                                            </Tooltip>
+                                        </Stack>
+                                    </Paper>
+                                );
+                            })}
+                        </List>
+                    )}
+                </DialogContent>
+
+                {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
+                    <DialogActions sx={{ px: 3, py: 2, borderTop: 1, borderColor: 'divider', justifyContent: 'space-between' }}>
+                        <Button
+                            color="error"
+                            size="small"
+                            startIcon={<DeleteOutlineIcon />}
+                            disabled={isClearingHistory}
+                            onClick={handleClearHistory}
+                        >
+                            {isClearingHistory ? 'Clearing...' : 'Clear All History'}
+                        </Button>
+                        <Button variant="contained" onClick={() => setActivityLogOpen(false)}>
+                            Done
+                        </Button>
+                    </DialogActions>
                 )}
             </Dialog>
         </Container>
