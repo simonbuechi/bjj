@@ -1,77 +1,109 @@
-import { BottomNavigation, BottomNavigationAction, Paper } from '@mui/material';
-import { Home, VideoLibrary, MenuBook, Book, Person, Login as LoginIcon } from '@mui/icons-material';
+import { Box, ButtonBase, Typography, useTheme } from '@mui/material';
+import {
+    HomeRounded,
+    VideoLibraryRounded,
+    MenuBookRounded,
+    BookRounded,
+    PersonRounded,
+} from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 
 const MobileNavigation = () => {
+    const theme = useTheme();
     const navigate = useNavigate();
     const location = useLocation();
     const { currentUser } = useAuth();
+    const isDark = theme.palette.mode === 'dark';
 
-    const getNavigationValue = () => {
-        if (currentUser) {
-            if (location.pathname === '/') return 0;
-            if (location.pathname.startsWith('/library')) return 1;
-            if (location.pathname.startsWith('/techniques')) return 2;
-            if (location.pathname.startsWith('/journal')) return 3;
-            if (location.pathname.startsWith('/profile')) return 4;
-            return 0;
-        } else {
-            if (location.pathname === '/') return 0;
-            if (location.pathname.startsWith('/techniques')) return 1;
-            if (location.pathname.startsWith('/login')) return 2;
-            return 0;
-        }
-    };
+    if (!currentUser) return null;
 
-    const value = getNavigationValue();
+    const items = [
+        { label: 'Home', path: '/', icon: <HomeRounded />, match: (p: string) => p === '/' },
+        { label: 'Library', path: '/library', icon: <VideoLibraryRounded />, match: (p: string) => p.startsWith('/library') },
+        { label: 'Techniques', path: '/techniques', icon: <MenuBookRounded />, match: (p: string) => p.startsWith('/techniques') },
+        { label: 'Journal', path: '/journal', icon: <BookRounded />, match: (p: string) => p.startsWith('/journal') },
+        { label: 'Profile', path: '/profile', icon: <PersonRounded />, match: (p: string) => p.startsWith('/profile') },
+    ];
 
     return (
-        <Paper
+        <Box
+            component="nav"
+            aria-label="Mobile navigation"
             sx={{
                 position: 'fixed',
                 bottom: 0,
                 left: 0,
                 right: 0,
-                display: { xs: 'block', md: 'none' }, // Only show on mobile
-                zIndex: 1000,
+                display: { xs: 'flex', md: 'none' },
+                alignItems: 'center',
+                justifyContent: 'space-around',
+                px: 1,
+                pt: 1,
+                pb: 'calc(10px + env(safe-area-inset-bottom, 0px))',
+                zIndex: 1100,
+                bgcolor: isDark
+                    ? 'rgba(28, 22, 33, 0.90)'
+                    : 'rgba(247, 241, 248, 0.92)',
+                backdropFilter: 'blur(18px)',
+                WebkitBackdropFilter: 'blur(18px)',
+                borderTop: `1px solid ${theme.m3.surfaces.outlineVariant}`,
             }}
-            elevation={3}
         >
-            {currentUser ? (
-                <BottomNavigation
-                    showLabels
-                    value={value}
-                    onChange={(_, newValue) => {
-                        if (newValue === 0) navigate('/');
-                        else if (newValue === 1) navigate('/library');
-                        else if (newValue === 2) navigate('/techniques');
-                        else if (newValue === 3) navigate('/journal');
-                        else if (newValue === 4) navigate('/profile');
-                    }}
-                >
-                    <BottomNavigationAction label="Home" icon={<Home />} />
-                    <BottomNavigationAction label="Library" icon={<VideoLibrary />} />
-                    <BottomNavigationAction label="Techniques" icon={<MenuBook />} />
-                    <BottomNavigationAction label="Journal" icon={<Book />} />
-                    <BottomNavigationAction label="Profile" icon={<Person />} />
-                </BottomNavigation>
-            ) : (
-                <BottomNavigation
-                    showLabels
-                    value={value}
-                    onChange={(_, newValue) => {
-                        if (newValue === 0) navigate('/');
-                        else if (newValue === 1) navigate('/techniques');
-                        else if (newValue === 2) navigate('/login');
-                    }}
-                >
-                    <BottomNavigationAction label="Home" icon={<Home />} />
-                    <BottomNavigationAction label="Techniques" icon={<MenuBook />} />
-                    <BottomNavigationAction label="Login" icon={<LoginIcon />} />
-                </BottomNavigation>
-            )}
-        </Paper>
+            {items.map((item) => {
+                const active = item.match(location.pathname);
+                return (
+                    <ButtonBase
+                        key={item.label}
+                        onClick={() => navigate(item.path)}
+                        sx={{
+                            flex: 1,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: 0.4,
+                            py: 0.25,
+                            borderRadius: 3,
+                            color: active ? 'text.primary' : 'text.secondary',
+                        }}
+                    >
+                        <Box
+                            sx={{
+                                width: 50,
+                                height: 28,
+                                borderRadius: 9999,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                background: active
+                                    ? isDark
+                                        ? theme.m3.gradients.primarySoftDark
+                                        : theme.m3.gradients.primarySoftLight
+                                    : 'transparent',
+                                color: active ? 'primary.main' : 'inherit',
+                                transition: `all ${theme.m3.motion.expressiveFast}`,
+                                '& .MuiSvgIcon-root': {
+                                    fontSize: '1.2rem',
+                                },
+                            }}
+                        >
+                            {item.icon}
+                        </Box>
+                        <Typography
+                            variant="caption"
+                            sx={{
+                                fontSize: '0.68rem',
+                                fontWeight: active ? 700 : 500,
+                                lineHeight: 1.15,
+                                color: active ? 'text.primary' : 'text.secondary',
+                            }}
+                        >
+                            {item.label}
+                        </Typography>
+                    </ButtonBase>
+                );
+            })}
+        </Box>
     );
 };
 

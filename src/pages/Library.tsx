@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import {
     Box,
     Container,
@@ -64,7 +64,7 @@ import {
     CloudQueue as CloudQueueIcon,
     CloudDone as CloudDoneIcon
 } from '@mui/icons-material';
-import type { LibraryClip, UserProfile, MarkedStatus, LibraryWatchActivity } from '../types';
+import type { LibraryClip, UserProfile, LibraryWatchActivity } from '../types';
 import { useAuth } from '../context/AuthContext';
 import {
     getUserProfile,
@@ -85,48 +85,31 @@ import {
     fetchDriveThumbBlobUrl
 } from '../services/googleDrive';
 import MarkerIcons from '../components/techniques/MarkerIcons';
+import { updateMarkedStatusMap } from '../utils/markedStatus';
 
 type TranscriptSegment = [number, number, string]; // [startSec, endSec, text]
+type MarkerStatusFilter = 'all' | 'favorite' | 'learning' | 'toLearn' | 'hasNotes';
+type SkillLevelFilter = 'all' | '1' | '2' | '3' | '4' | '5';
+type WatchStatusFilter = 'all' | 'watched' | 'unwatched';
+type SortByOption = 'curriculum' | 'title' | 'duration-asc' | 'duration-desc';
+
+const getErrorMessage = (err: unknown, fallback: string): string =>
+    err instanceof Error && err.message ? err.message : fallback;
 
 const ITEMS_PER_PAGE = 24;
-const BUNNY_CDN_ORIGIN = 'https://bjj-amigo.b-cdn.net';
 const MEDIA_BASE_URL = (import.meta.env.VITE_MEDIA_BASE_URL || '').replace(/\/+$/, '');
 
 const resolveMediaUrl = (url?: string): string => {
     if (!url) return '';
-    if (MEDIA_BASE_URL && url.startsWith(BUNNY_CDN_ORIGIN)) {
-        const relPath = url.slice(BUNNY_CDN_ORIGIN.length);
+    if (MEDIA_BASE_URL) {
+        const relPath = extractRelativeMediaPath(url);
         const encodedPath = relPath
             .split('/')
-            .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+            .map((seg) => encodeURIComponent(seg))
             .join('/');
-        return `${MEDIA_BASE_URL}${encodedPath}`;
+        return `${MEDIA_BASE_URL}/${encodedPath}`;
     }
     return url;
-};
-
-const updateClipStatusHelper = (
-    currentProfile: UserProfile,
-    clipId: string,
-    statusUpdate: Partial<MarkedStatus>
-): Record<string, MarkedStatus> => {
-    const currentStatus = currentProfile.markedClips?.[clipId] || {};
-    const updatedStatus = { ...currentStatus, ...statusUpdate };
-
-    const isEmpty =
-        !updatedStatus.favorite &&
-        !updatedStatus.learning &&
-        !updatedStatus.toLearn &&
-        !updatedStatus.skillLevel &&
-        (!updatedStatus.notes || updatedStatus.notes.trim() === '');
-
-    const updatedMarked = { ...(currentProfile.markedClips || {}) };
-    if (isEmpty) {
-        delete updatedMarked[clipId];
-    } else {
-        updatedMarked[clipId] = updatedStatus;
-    }
-    return updatedMarked;
 };
 
 const formatRelativeTime = (isoString: string) => {
@@ -181,11 +164,12 @@ export default function Library() {
     const [selectedTag, setSelectedTag] = useState('all');
     const [selectedGiNoGi, setSelectedGiNoGi] = useState('all');
     const [selectedDifficulty, setSelectedDifficulty] = useState('all');
-    const [selectedMarkerStatus, setSelectedMarkerStatus] = useState<'all' | 'favorite' | 'learning' | 'toLearn' | 'hasNotes'>('all');
-    const [selectedSkillLevel, setSelectedSkillLevel] = useState<'all' | '1' | '2' | '3' | '4' | '5'>('all');
-    const [selectedWatchStatus, setSelectedWatchStatus] = useState<'all' | 'watched' | 'unwatched'>('all');
-    const [sortBy, setSortBy] = useState<'curriculum' | 'title' | 'duration-asc' | 'duration-desc'>('curriculum');
+    const [selectedMarkerStatus, setSelectedMarkerStatus] = useState<MarkerStatusFilter>('all');
+    const [selectedSkillLevel, setSelectedSkillLevel] = useState<SkillLevelFilter>('all');
+    const [selectedWatchStatus, setSelectedWatchStatus] = useState<WatchStatusFilter>('all');
+    const [sortBy, setSortBy] = useState<SortByOption>('curriculum');
     const [page, setPage] = useState(1);
+    const deferredSearchQuery = useDeferredValue(searchQuery);
 
     // Video Player & Modal States
     const [selectedClip, setSelectedClip] = useState<LibraryClip | null>(null);
@@ -218,6 +202,7 @@ export default function Library() {
     const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
     const activeSegmentRef = useRef<HTMLDivElement | null>(null);
     const listTopRef = useRef<HTMLDivElement>(null);
+    const requestedThumbsRef = useRef<Set<string>>(new Set());
 
     // Load Google Drive file map when in Google Drive mode
     useEffect(() => {
@@ -253,12 +238,13 @@ export default function Library() {
                     setDriveIndexing(false);
                 }
             })
-            .catch((err: any) => {
+            .catch((err: unknown) => {
                 if (!isMounted) return;
-                if (err?.message === 'DRIVE_AUTH_EXPIRED' || err?.message === 'DRIVE_AUTH_REQUIRED') {
+                const msg = getErrorMessage(err, 'Failed to index Google Drive folder.');
+                if (msg === 'DRIVE_AUTH_EXPIRED' || msg === 'DRIVE_AUTH_REQUIRED') {
                     setDriveConnected(false);
                 }
-                setDriveVideoError(err?.message || 'Failed to index Google Drive folder.');
+                setDriveVideoError(msg);
                 setDriveIndexing(false);
             });
 
@@ -273,8 +259,8 @@ export default function Library() {
             setDriveVideoError(null);
             await connectGoogleDrive();
             setDriveConnected(true);
-        } catch (err: any) {
-            setDriveVideoError(err?.message || 'Could not connect to Google Drive.');
+        } catch (err: unknown) {
+            setDriveVideoError(getErrorMessage(err, 'Could not connect to Google Drive.'));
         } finally {
             setDriveConnecting(false);
         }
@@ -345,13 +331,14 @@ export default function Library() {
                 setDriveVideoUrl(blobUrl);
                 setDriveVideoLoading(false);
             })
-            .catch((err: any) => {
-                if (!isMounted || err?.name === 'AbortError') return;
-                if (err?.message === 'DRIVE_AUTH_EXPIRED' || err?.message === 'DRIVE_AUTH_REQUIRED') {
+            .catch((err: unknown) => {
+                if (!isMounted || (err instanceof DOMException && err.name === 'AbortError')) return;
+                const msg = getErrorMessage(err, 'Failed to load video from Google Drive.');
+                if (msg === 'DRIVE_AUTH_EXPIRED' || msg === 'DRIVE_AUTH_REQUIRED') {
                     setDriveConnected(false);
                     setDriveVideoError('Your Google Drive session expired. Click below to reconnect.');
                 } else {
-                    setDriveVideoError(err?.message || 'Failed to load video from Google Drive.');
+                    setDriveVideoError(msg);
                 }
                 setDriveVideoLoading(false);
             });
@@ -401,9 +388,9 @@ export default function Library() {
                     setClips(data);
                     setLoading(false);
                 }
-            } catch (err: any) {
+            } catch (err: unknown) {
                 if (isMounted) {
-                    setError(err.message || 'Error loading library data');
+                    setError(getErrorMessage(err, 'Error loading library data'));
                     setLoading(false);
                 }
             }
@@ -492,7 +479,7 @@ export default function Library() {
         }
     }, [selectedClip, currentUser, handleRecordWatch]);
 
-    // Generate WebVTT track for native video subtitles
+    // Generate WebVTT track for native video subtitles (with cleanup to avoid Blob URL leaks)
     const vttTrackUrl = useMemo(() => {
         if (!transcriptSegments || transcriptSegments.length === 0) return null;
         const formatVttTime = (seconds: number) => {
@@ -509,6 +496,14 @@ export default function Library() {
         const blob = new Blob([vtt], { type: 'text/vtt' });
         return URL.createObjectURL(blob);
     }, [transcriptSegments]);
+
+    useEffect(() => {
+        return () => {
+            if (vttTrackUrl) {
+                URL.revokeObjectURL(vttTrackUrl);
+            }
+        };
+    }, [vttTrackUrl]);
 
     // Handle Video Time Update for Live Transcript Sync
     const handleTimeUpdate = useCallback(() => {
@@ -565,7 +560,7 @@ export default function Library() {
 
         try {
             const currentVal = profile.markedClips?.[clipToUpdate.id]?.[key];
-            const updatedMarked = updateClipStatusHelper(profile, clipToUpdate.id, { [key]: !currentVal });
+            const updatedMarked = updateMarkedStatusMap(profile.markedClips, clipToUpdate.id, { [key]: !currentVal });
             setProfile({ ...profile, markedClips: updatedMarked });
             await updateUserProfile(currentUser.uid, { markedClips: updatedMarked });
         } catch (err) {
@@ -578,7 +573,7 @@ export default function Library() {
         if (!currentUser || !selectedClip || !profile) return;
 
         try {
-            const updatedMarked = updateClipStatusHelper(profile, selectedClip.id, {
+            const updatedMarked = updateMarkedStatusMap(profile.markedClips, selectedClip.id, {
                 skillLevel: newValue === null ? undefined : newValue
             });
             setProfile({ ...profile, markedClips: updatedMarked });
@@ -596,7 +591,7 @@ export default function Library() {
 
         try {
             setIsSavingNotes(true);
-            const updatedMarked = updateClipStatusHelper(profile, selectedClip.id, { notes: clipNotes });
+            const updatedMarked = updateMarkedStatusMap(profile.markedClips, selectedClip.id, { notes: clipNotes });
             setProfile({ ...profile, markedClips: updatedMarked });
             await updateUserProfile(currentUser.uid, { markedClips: updatedMarked });
         } catch (err) {
@@ -712,91 +707,92 @@ export default function Library() {
         sortBy
     ]);
 
+    // Pre-computed O(1) lookup map and pre-lowercased search index for 6,500+ clips
+    const clipById = useMemo(() => new Map(clips.map((c) => [c.id, c])), [clips]);
+    const clipSearchIndex = useMemo(() => {
+        const index = new Map<string, string>();
+        for (const clip of clips) {
+            const parts = [
+                clip.title,
+                clip.short_desc || clip.summary,
+                clip.long_desc,
+                clip.series,
+                clip.module,
+                clip.volume,
+                clip.family,
+                clip.sub_position,
+                clip.instructor,
+                clip.tags ? clip.tags.join(' ') : '',
+                clip.cues ? clip.cues.join(' ') : ''
+            ];
+            index.set(clip.id, parts.filter(Boolean).join(' ').toLowerCase());
+        }
+        return index;
+    }, [clips]);
+
     // Filter & Sort Logic
     const filteredClips = useMemo(() => {
-        const query = searchQuery.trim().toLowerCase();
+        const query = deferredSearchQuery.trim().toLowerCase();
 
-        return clips
-            .filter((clip) => {
-                if (selectedSeries !== 'all' && clip.series !== selectedSeries) return false;
-                if (selectedModule !== 'all' && clip.module !== selectedModule) return false;
-                if (selectedInstructor !== 'all' && clip.instructor !== selectedInstructor) return false;
-                if (selectedPosition !== 'all' && clip.start_pos !== selectedPosition) return false;
-                if (selectedSubPosition !== 'all' && clip.sub_position !== selectedSubPosition) return false;
-                if (selectedFamily !== 'all' && clip.family !== selectedFamily) return false;
-                if (selectedAction !== 'all' && clip.action !== selectedAction) return false;
-                if (selectedTag !== 'all' && (!clip.tags || !clip.tags.includes(selectedTag))) return false;
-                if (selectedGiNoGi !== 'all' && clip.gi_nogi !== selectedGiNoGi) return false;
-                if (selectedDifficulty !== 'all' && clip.difficulty !== selectedDifficulty) return false;
+        const matched = clips.filter((clip) => {
+            if (selectedSeries !== 'all' && clip.series !== selectedSeries) return false;
+            if (selectedModule !== 'all' && clip.module !== selectedModule) return false;
+            if (selectedInstructor !== 'all' && clip.instructor !== selectedInstructor) return false;
+            if (selectedPosition !== 'all' && clip.start_pos !== selectedPosition) return false;
+            if (selectedSubPosition !== 'all' && clip.sub_position !== selectedSubPosition) return false;
+            if (selectedFamily !== 'all' && clip.family !== selectedFamily) return false;
+            if (selectedAction !== 'all' && clip.action !== selectedAction) return false;
+            if (selectedTag !== 'all' && (!clip.tags || !clip.tags.includes(selectedTag))) return false;
+            if (selectedGiNoGi !== 'all' && clip.gi_nogi !== selectedGiNoGi) return false;
+            if (selectedDifficulty !== 'all' && clip.difficulty !== selectedDifficulty) return false;
 
-                // Status & Marker Filters
-                if (selectedMarkerStatus !== 'all') {
-                    const status = profile?.markedClips?.[clip.id];
-                    if (selectedMarkerStatus === 'favorite' && !status?.favorite) return false;
-                    if (selectedMarkerStatus === 'learning' && !status?.learning) return false;
-                    if (selectedMarkerStatus === 'toLearn' && !status?.toLearn) return false;
-                    if (selectedMarkerStatus === 'hasNotes' && (!status?.notes || status.notes.trim() === '')) return false;
-                }
+            // Status & Marker Filters
+            if (selectedMarkerStatus !== 'all') {
+                const status = profile?.markedClips?.[clip.id];
+                if (selectedMarkerStatus === 'favorite' && !status?.favorite) return false;
+                if (selectedMarkerStatus === 'learning' && !status?.learning) return false;
+                if (selectedMarkerStatus === 'toLearn' && !status?.toLearn) return false;
+                if (selectedMarkerStatus === 'hasNotes' && (!status?.notes || status.notes.trim() === '')) return false;
+            }
 
-                // Skill level filter
-                if (selectedSkillLevel !== 'all') {
-                    const status = profile?.markedClips?.[clip.id];
-                    if (!status || status.skillLevel !== Number(selectedSkillLevel)) return false;
-                }
+            // Skill level filter
+            if (selectedSkillLevel !== 'all') {
+                const status = profile?.markedClips?.[clip.id];
+                if (!status || status.skillLevel !== Number(selectedSkillLevel)) return false;
+            }
 
-                // Watch status filter
-                if (selectedWatchStatus !== 'all') {
-                    const isWatched = watchedClipIds.has(clip.id);
-                    if (selectedWatchStatus === 'watched' && !isWatched) return false;
-                    if (selectedWatchStatus === 'unwatched' && isWatched) return false;
-                }
+            // Watch status filter
+            if (selectedWatchStatus !== 'all') {
+                const isWatched = watchedClipIds.has(clip.id);
+                if (selectedWatchStatus === 'watched' && !isWatched) return false;
+                if (selectedWatchStatus === 'unwatched' && isWatched) return false;
+            }
 
-                if (query) {
-                    const matchTitle = clip.title.toLowerCase().includes(query);
-                    const matchShort = (clip.short_desc || clip.summary || '').toLowerCase().includes(query);
-                    const matchLong = (clip.long_desc || '').toLowerCase().includes(query);
-                    const matchSeries = (clip.series || '').toLowerCase().includes(query);
-                    const matchModule = (clip.module || '').toLowerCase().includes(query);
-                    const matchVolume = (clip.volume || '').toLowerCase().includes(query);
-                    const matchFamily = clip.family.toLowerCase().includes(query);
-                    const matchSubPos = (clip.sub_position || '').toLowerCase().includes(query);
-                    const matchInstructor = clip.instructor.toLowerCase().includes(query);
-                    const matchTags = clip.tags ? clip.tags.some((t) => t.toLowerCase().includes(query)) : false;
-                    const matchCues = clip.cues.some((cue) => cue.toLowerCase().includes(query));
-
-                    // Match personal notes in search query as well!
+            if (query) {
+                const haystack = clipSearchIndex.get(clip.id) || '';
+                if (!haystack.includes(query)) {
                     const personalNotes = profile?.markedClips?.[clip.id]?.notes || '';
-                    const matchNotes = personalNotes.toLowerCase().includes(query);
-
-                    if (
-                        !matchTitle &&
-                        !matchShort &&
-                        !matchLong &&
-                        !matchSeries &&
-                        !matchModule &&
-                        !matchVolume &&
-                        !matchFamily &&
-                        !matchSubPos &&
-                        !matchInstructor &&
-                        !matchTags &&
-                        !matchCues &&
-                        !matchNotes
-                    ) {
+                    if (!personalNotes.toLowerCase().includes(query)) {
                         return false;
                     }
                 }
+            }
 
-                return true;
-            })
-            .sort((a, b) => {
-                if (sortBy === 'duration-asc') return (a.duration || 180) - (b.duration || 180);
-                if (sortBy === 'duration-desc') return (b.duration || 180) - (a.duration || 180);
-                if (sortBy === 'title') return a.title.localeCompare(b.title);
-                return 0; // 'curriculum' order is already pre-sorted in JSON
-            });
+            return true;
+        });
+
+        if (sortBy === 'curriculum') return matched;
+
+        return matched.sort((a, b) => {
+            if (sortBy === 'duration-asc') return (a.duration || 180) - (b.duration || 180);
+            if (sortBy === 'duration-desc') return (b.duration || 180) - (a.duration || 180);
+            if (sortBy === 'title') return a.title.localeCompare(b.title);
+            return 0;
+        });
     }, [
         clips,
-        searchQuery,
+        clipSearchIndex,
+        deferredSearchQuery,
         selectedSeries,
         selectedModule,
         selectedInstructor,
@@ -842,20 +838,23 @@ export default function Library() {
         return filteredClips.slice(start, start + ITEMS_PER_PAGE);
     }, [filteredClips, page]);
 
-    // Lazily fetch Drive thumbnails for visible page clips
+    // Lazily fetch Drive thumbnails for visible page clips (deduplicated via ref)
     useEffect(() => {
         if (!useGoogleDriveMode || !driveConnected || Object.keys(driveFileMap).length === 0) return;
         let cancelled = false;
 
         const thumbsToLoad = paginatedClips
             .map((c) => extractRelativeMediaPath(c.thumb))
-            .filter((rel) => rel && driveFileMap[rel] && !driveThumbUrls[rel]);
+            .filter((rel) => rel && driveFileMap[rel] && !requestedThumbsRef.current.has(rel));
 
         thumbsToLoad.forEach((rel) => {
+            requestedThumbsRef.current.add(rel);
             const fileId = driveFileMap[rel];
             fetchDriveThumbBlobUrl(fileId).then((blobUrl) => {
                 if (!cancelled && blobUrl) {
                     setDriveThumbUrls((prev) => (prev[rel] ? prev : { ...prev, [rel]: blobUrl }));
+                } else if (!blobUrl) {
+                    requestedThumbsRef.current.delete(rel);
                 }
             });
         });
@@ -863,7 +862,7 @@ export default function Library() {
         return () => {
             cancelled = true;
         };
-    }, [useGoogleDriveMode, driveConnected, driveFileMap, paginatedClips, driveThumbUrls]);
+    }, [useGoogleDriveMode, driveConnected, driveFileMap, paginatedClips]);
 
     const getThumbSrc = useCallback(
         (thumbUrl?: string) => {
@@ -889,7 +888,7 @@ export default function Library() {
         };
     }, [selectedClip, filteredClips]);
 
-    const handlePageChange = (_: any, value: number) => {
+    const handlePageChange = (_event: React.ChangeEvent<unknown>, value: number) => {
         setPage(value);
         if (listTopRef.current) {
             listTopRef.current.scrollIntoView({ behavior: 'smooth' });
@@ -931,7 +930,7 @@ export default function Library() {
     const filteredTranscriptSegments = useMemo(() => {
         if (!transcriptSearch.trim()) return transcriptSegments;
         const q = transcriptSearch.toLowerCase();
-        return transcriptSegments.filter(([_, __, text]) => text.toLowerCase().includes(q));
+        return transcriptSegments.filter(([, , text]) => text.toLowerCase().includes(q));
     }, [transcriptSegments, transcriptSearch]);
 
     // Filtered activity log items
@@ -955,17 +954,36 @@ export default function Library() {
     }, [selectedClip, profile?.libraryHistory]);
 
     return (
-        <Container maxWidth="xl" sx={{ py: 3 }} ref={listTopRef}>
+        <Container maxWidth="xl" sx={{ py: { xs: 1, md: 2 } }} ref={listTopRef}>
             {/* Header */}
             <Box sx={{ mb: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 2 }}>
-                <Box>
-                    <Typography variant="h4" component="h1" fontWeight={700} gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                        <FitnessCenterIcon color="primary" fontSize="large" />
-                        BJJ Technique & Curriculum Library
-                    </Typography>
-                    <Typography variant="body1" color="text.secondary">
-                        Explore {clips.length > 0 ? `${clips.length.toLocaleString()} deeply structured instructional clips` : 'structured technique clips'} across 11 complete series. Track your favorites, learning queue, skill mastery, and personal notes.
-                    </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2 }}>
+                    <Box
+                        sx={{
+                            width: 42,
+                            height: 42,
+                            borderRadius: '14px',
+                            background: theme.palette.mode === 'dark'
+                                ? theme.m3.gradients.primarySoftDark
+                                : theme.m3.gradients.primarySoftLight,
+                            display: { xs: 'none', sm: 'flex' },
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: 'primary.main',
+                            flexShrink: 0,
+                            mt: 0.25,
+                        }}
+                    >
+                        <FitnessCenterIcon fontSize="small" />
+                    </Box>
+                    <Box>
+                        <Typography variant="h1" sx={{ fontSize: { xs: '1.45rem', md: '1.7rem' }, mb: 0.5 }}>
+                            BJJ Technique Library
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 680 }}>
+                            Explore {clips.length > 0 ? `${clips.length.toLocaleString()} deeply structured instructional clips` : 'structured technique clips'} across 11 complete series. Track your favorites, learning queue, skill mastery, and personal notes.
+                        </Typography>
+                    </Box>
                 </Box>
 
                 {/* Header Action Buttons */}
@@ -979,7 +997,7 @@ export default function Library() {
                                     color={driveIndexing ? 'primary' : 'success'}
                                     variant="outlined"
                                     onDelete={driveIndexing ? undefined : handleDisconnectDrive}
-                                    sx={{ height: 42, px: 0.75, borderRadius: 2, fontWeight: 600 }}
+                                    sx={{ height: 42, px: 1, borderRadius: 9999, fontWeight: 600 }}
                                 />
                             </Tooltip>
                         ) : (
@@ -989,7 +1007,7 @@ export default function Library() {
                                 startIcon={driveConnecting ? <CircularProgress size={16} color="inherit" /> : <CloudQueueIcon />}
                                 disabled={driveConnecting}
                                 onClick={handleConnectDrive}
-                                sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
+                                sx={{ height: 42, px: 2.5, whiteSpace: 'nowrap' }}
                             >
                                 {driveConnecting ? 'Connecting...' : 'Connect Google Drive'}
                             </Button>
@@ -1002,15 +1020,21 @@ export default function Library() {
                         color="primary"
                         startIcon={<HistoryIcon />}
                         onClick={() => setActivityLogOpen(true)}
-                        sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
+                        sx={{ height: 42, px: 2.5, whiteSpace: 'nowrap' }}
                     >
                         Activity Log
                         {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
                             <Chip
                                 label={profile.libraryHistory.length}
                                 size="small"
-                                color="primary"
-                                sx={{ ml: 1, height: 20, fontSize: '0.72rem', fontWeight: 700 }}
+                                sx={{
+                                    ml: 1,
+                                    height: 20,
+                                    fontSize: '0.72rem',
+                                    fontWeight: 700,
+                                    background: theme.m3.gradients.primary,
+                                    color: '#FFFFFF',
+                                }}
                             />
                         )}
                     </Button>
@@ -1024,8 +1048,17 @@ export default function Library() {
                 </Alert>
             )}
 
-            {/* Search Bar - Clean Default View */}
-            <Paper elevation={1} sx={{ p: 2, mb: 3, borderRadius: 2 }}>
+            {/* Search Bar - M3 Expressive Tonal Container */}
+            <Paper
+                elevation={0}
+                sx={{
+                    p: { xs: 1.5, sm: 2 },
+                    mb: 3,
+                    borderRadius: 6,
+                    bgcolor: theme.m3.surfaces.surfaceContainerLow,
+                    border: `1px solid ${theme.m3.surfaces.outlineVariant}`,
+                }}
+            >
                 <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
                     <TextField
                         fullWidth
@@ -1052,11 +1085,20 @@ export default function Library() {
                     {/* Toggle Filters Button */}
                     <Badge badgeContent={activeFilterCount} color="primary">
                         <Button
-                            variant={filtersExpanded ? 'contained' : 'outlined'}
+                            variant="outlined"
                             color={filtersExpanded ? 'primary' : 'inherit'}
                             startIcon={<FilterListIcon />}
                             onClick={() => setFiltersExpanded(!filtersExpanded)}
-                            sx={{ minWidth: { xs: 44, sm: 115 }, height: 44, whiteSpace: 'nowrap' }}
+                            sx={{
+                                minWidth: { xs: 44, sm: 112 },
+                                height: 44,
+                                whiteSpace: 'nowrap',
+                                bgcolor: filtersExpanded
+                                    ? theme.palette.mode === 'dark'
+                                        ? 'rgba(230, 153, 255, 0.12)'
+                                        : 'rgba(145, 35, 166, 0.08)'
+                                    : 'transparent',
+                            }}
                         >
                             <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
                                 Filters
@@ -1141,7 +1183,7 @@ export default function Library() {
                                     size="small"
                                     label="My Status"
                                     value={selectedMarkerStatus}
-                                    onChange={(e) => setSelectedMarkerStatus(e.target.value as any)}
+                                    onChange={(e) => setSelectedMarkerStatus(e.target.value as MarkerStatusFilter)}
                                 >
                                     <MenuItem value="all">All Statuses</MenuItem>
                                     <MenuItem value="favorite">Favorites ❤️</MenuItem>
@@ -1158,7 +1200,7 @@ export default function Library() {
                                     size="small"
                                     label="My Skill Mastery"
                                     value={selectedSkillLevel}
-                                    onChange={(e) => setSelectedSkillLevel(e.target.value as any)}
+                                    onChange={(e) => setSelectedSkillLevel(e.target.value as SkillLevelFilter)}
                                 >
                                     <MenuItem value="all">All Skill Levels</MenuItem>
                                     <MenuItem value="1">⭐ 1 Star (Novice)</MenuItem>
@@ -1176,7 +1218,7 @@ export default function Library() {
                                     size="small"
                                     label="Watch Status"
                                     value={selectedWatchStatus}
-                                    onChange={(e) => setSelectedWatchStatus(e.target.value as any)}
+                                    onChange={(e) => setSelectedWatchStatus(e.target.value as WatchStatusFilter)}
                                 >
                                     <MenuItem value="all">All (Watched & Unwatched)</MenuItem>
                                     <MenuItem value="watched">Watched Clips ({watchedClipIds.size})</MenuItem>
@@ -1396,7 +1438,7 @@ export default function Library() {
                                     size="small"
                                     label="Sort Order"
                                     value={sortBy}
-                                    onChange={(e) => setSortBy(e.target.value as any)}
+                                    onChange={(e) => setSortBy(e.target.value as SortByOption)}
                                 >
                                     <MenuItem value="curriculum">Curriculum Order</MenuItem>
                                     <MenuItem value="title">Title (A–Z)</MenuItem>
@@ -1470,14 +1512,16 @@ export default function Library() {
                                         height: '100%',
                                         display: 'flex',
                                         flexDirection: 'column',
-                                        borderRadius: 2,
-                                        transition: 'transform 0.18s ease-in-out, box-shadow 0.18s ease-in-out',
+                                        borderRadius: 6,
                                         cursor: 'pointer',
                                         overflow: 'hidden',
                                         position: 'relative',
                                         '&:hover': {
                                             transform: 'translateY(-4px)',
-                                            boxShadow: 6,
+                                            borderColor: theme.palette.mode === 'dark' ? 'rgba(230, 153, 255, 0.5)' : 'rgba(145, 35, 166, 0.4)',
+                                            boxShadow: theme.palette.mode === 'dark'
+                                                ? '0 14px 30px -8px rgba(0, 0, 0, 0.6)'
+                                                : '0 14px 30px -8px rgba(145, 35, 166, 0.16)',
                                             '& .play-overlay': {
                                                 opacity: 1
                                             }
@@ -1485,25 +1529,35 @@ export default function Library() {
                                     }}
                                     onClick={() => setSelectedClip(clip)}
                                 >
-                                    {/* Thumbnail Container */}
-                                    <Box sx={{ position: 'relative', pt: '56.25%', bgcolor: 'black' }}>
-                                        <CardMedia
-                                            component="img"
-                                            image={getThumbSrc(clip.thumb)}
-                                            alt={clip.title}
-                                            loading="lazy"
-                                            sx={{
-                                                position: 'absolute',
-                                                top: 0,
-                                                left: 0,
-                                                width: '100%',
-                                                height: '100%',
-                                                objectFit: 'cover'
-                                            }}
-                                            onError={(e: any) => {
-                                                e.currentTarget.src = `${import.meta.env.BASE_URL}logo.webp`;
-                                            }}
-                                        />
+                                    {/* Thumbnail Container with Muted Gradient Default Background */}
+                                    <Box
+                                        sx={{
+                                            position: 'relative',
+                                            pt: '56.25%',
+                                            background: theme.palette.mode === 'dark'
+                                                ? theme.m3.gradients.mutedCardDark
+                                                : theme.m3.gradients.mutedCardLight,
+                                        }}
+                                    >
+                                        {getThumbSrc(clip.thumb) && (
+                                            <CardMedia
+                                                component="img"
+                                                image={getThumbSrc(clip.thumb)}
+                                                alt={clip.title}
+                                                loading="lazy"
+                                                sx={{
+                                                    position: 'absolute',
+                                                    top: 0,
+                                                    left: 0,
+                                                    width: '100%',
+                                                    height: '100%',
+                                                    objectFit: 'cover'
+                                                }}
+                                                onError={(e: React.SyntheticEvent<HTMLImageElement>) => {
+                                                    e.currentTarget.style.display = 'none';
+                                                }}
+                                            />
+                                        )}
 
                                         {/* Play Button Overlay */}
                                         <Box
@@ -1524,15 +1578,15 @@ export default function Library() {
                                         >
                                             <Box
                                                 sx={{
-                                                    width: 48,
-                                                    height: 48,
+                                                    width: 52,
+                                                    height: 52,
                                                     borderRadius: '50%',
-                                                    bgcolor: 'primary.main',
+                                                    background: theme.m3.gradients.primary,
                                                     display: 'flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
                                                     color: 'white',
-                                                    boxShadow: 3
+                                                    boxShadow: '0 8px 20px rgba(215, 25, 95, 0.45)'
                                                 }}
                                             >
                                                 <PlayArrowIcon fontSize="large" />
@@ -1757,7 +1811,7 @@ export default function Library() {
                 fullWidth
                 PaperProps={{
                     sx: {
-                        borderRadius: isFullWindow ? 0 : 3,
+                        borderRadius: isFullWindow ? 0 : 7,
                         overflow: 'hidden',
                         height: isFullWindow ? '100vh' : { xs: '96vh', md: '90vh' },
                         maxHeight: isFullWindow ? '100vh' : { xs: '96vh', md: '90vh' },
@@ -2034,14 +2088,13 @@ export default function Library() {
 
                                 {/* User Progress & Study Section (Favorite, Learning, To Learn, Skill Level, Notes) */}
                                 <Paper
-                                    variant="outlined"
+                                    elevation={0}
                                     sx={{
-                                        p: 2,
+                                        p: 2.5,
                                         mb: 2.5,
-                                        borderRadius: 2,
-                                        bgcolor: (th) => (th.palette.mode === 'dark' ? 'rgba(255,255,255,0.03)' : '#fdfdfe'),
-                                        border: 1,
-                                        borderColor: 'divider'
+                                        borderRadius: 5,
+                                        bgcolor: theme.m3.surfaces.surfaceContainer,
+                                        border: `1px solid ${theme.m3.surfaces.outlineVariant}`
                                     }}
                                 >
                                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
@@ -2251,11 +2304,12 @@ export default function Library() {
                                                     <Typography
                                                         variant="caption"
                                                         sx={{
-                                                            bgcolor: 'primary.main',
+                                                            background: theme.m3.gradients.primary,
                                                             color: 'white',
+                                                            fontWeight: 700,
                                                             borderRadius: '50%',
-                                                            width: 18,
-                                                            height: 18,
+                                                            width: 20,
+                                                            height: 20,
                                                             display: 'flex',
                                                             alignItems: 'center',
                                                             justifyContent: 'center',
@@ -2285,7 +2339,7 @@ export default function Library() {
                                         display: 'flex',
                                         flexDirection: 'column',
                                         overflow: 'hidden',
-                                        bgcolor: (th) => (th.palette.mode === 'dark' ? 'background.default' : '#fafafa'),
+                                        bgcolor: theme.m3.surfaces.surfaceContainer,
                                         borderTop: { xs: 1, md: 0 },
                                         borderColor: 'divider'
                                     }}
@@ -2511,7 +2565,7 @@ export default function Library() {
                     {filteredActivityLog.length > 0 && (
                         <List disablePadding sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                             {filteredActivityLog.map((activity: LibraryWatchActivity) => {
-                                const matchingClip = clips.find((c) => c.id === activity.clipId);
+                                const matchingClip = clipById.get(activity.clipId);
 
                                 return (
                                     <Paper

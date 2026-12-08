@@ -1,6 +1,6 @@
-import { createContext, useContext, useState, useMemo, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useMemo, useCallback, useEffect, type ReactNode } from 'react';
 import { ThemeProvider as MuiThemeProvider, CssBaseline } from '@mui/material';
-import { getAppTheme } from '../theme/theme';
+import { getAppTheme, M3_SURFACES } from '../theme/theme';
 
 type ThemeMode = 'light' | 'dark';
 
@@ -48,6 +48,13 @@ export const CustomThemeProvider = ({ children }: { children: ReactNode }) => {
     }, []);
 
     const theme = useMemo(() => getAppTheme(mode), [mode]);
+
+    useEffect(() => {
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            meta.setAttribute('content', M3_SURFACES[mode].surface);
+        }
+    }, [mode]);
 
     return (
         <ThemeContext.Provider value={{ mode, toggleColorMode }}>

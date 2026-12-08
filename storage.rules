@@ -2,14 +2,18 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    
-    // Rules for our technique images
+    function isOwner() {
+      return request.auth != null && request.auth.uid == '2HAfMhCX1QaVvPEfUPV8rr1OUpn1';
+    }
+
+    // Technique images: owner-only read/write, max 5 MB, image MIME types only
     match /techniques/{userId}/{fileName} {
-      // Allow anyone to view the images
-      allow read: if true;
-      
-      // Allow users to upload or delete only within their own UID folder
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow read: if isOwner() && userId == request.auth.uid;
+      allow write: if isOwner()
+                   && userId == request.auth.uid
+                   && (request.resource == null
+                       || (request.resource.size < 5 * 1024 * 1024
+                           && request.resource.contentType.matches('image/.*')));
     }
 
     // Default rule: block everything else

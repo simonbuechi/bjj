@@ -1,10 +1,21 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
-    Typography, Box, Container, Paper, TextField,
-    Button, CircularProgress, Alert, Grid, MenuItem, Autocomplete
+    Typography,
+    Box,
+    Container,
+    Paper,
+    TextField,
+    Button,
+    CircularProgress,
+    Alert,
+    Grid,
+    MenuItem,
+    Autocomplete,
+    Divider,
+    useTheme,
 } from '@mui/material';
-import { PhotoCamera } from '@mui/icons-material';
+import { PhotoCameraRounded, ArrowBackRounded, AddRounded, DeleteOutlineRounded } from '@mui/icons-material';
 import imageCompression from 'browser-image-compression';
 import { getTechniqueById, createTechnique, updateTechnique, uploadImage, deleteImage } from '../services/db';
 import type { Technique, TechniqueType } from '../types';
@@ -23,6 +34,7 @@ const isValidUrl = (str: string): boolean => {
 };
 
 export default function TechniqueForm() {
+    const theme = useTheme();
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { currentUser } = useAuth();
@@ -41,7 +53,7 @@ export default function TechniqueForm() {
         images: [],
         videos: [],
         resources: [],
-        connectedTechniques: []
+        connectedTechniques: [],
     });
 
     const [newImageFiles, setNewImageFiles] = useState<File[]>([]);
@@ -52,21 +64,19 @@ export default function TechniqueForm() {
     const [videoInputError, setVideoInputError] = useState('');
     const [resourceInputError, setResourceInputError] = useState('');
 
-    // Create stable object URLs for image previews and revoke on cleanup
     const previewUrls = useMemo(() => {
-        return newImageFiles.map(file => URL.createObjectURL(file));
+        return newImageFiles.map((file) => URL.createObjectURL(file));
     }, [newImageFiles]);
 
     useEffect(() => {
         return () => {
-            previewUrls.forEach(url => URL.revokeObjectURL(url));
+            previewUrls.forEach((url) => URL.revokeObjectURL(url));
         };
     }, [previewUrls]);
 
     useEffect(() => {
         const fetchInitialData = async () => {
             try {
-                // Ensure techniques are loaded in context
                 loadTechniques();
 
                 if (isEditing && id) {
@@ -79,7 +89,7 @@ export default function TechniqueForm() {
                             images: tech.images || [],
                             videos: tech.videos || [],
                             resources: tech.resources || [],
-                            connectedTechniques: tech.connectedTechniques || []
+                            connectedTechniques: tech.connectedTechniques || [],
                         });
                     } else {
                         setError('Technique not found');
@@ -108,38 +118,34 @@ export default function TechniqueForm() {
                     maxSizeMB: 1,
                     maxWidthOrHeight: 2000,
                     useWebWorker: true,
-                    fileType: 'image/webp' as string, // Force conversion to webp
-                    initialQuality: 0.6
+                    fileType: 'image/webp' as string,
+                    initialQuality: 0.6,
                 };
 
                 const compressedFile = await imageCompression(file, options);
+                setNewImageFiles((prev) => [...prev, compressedFile]);
 
-                // Keep the file in state to upload during submit
-                setNewImageFiles(prev => [...prev, compressedFile]);
-
-                // Reset standard file input
                 if (fileInputRef.current) {
                     fileInputRef.current.value = '';
                 }
-            } catch (error) {
-                console.error("Error compressing image:", error);
-                setError("Failed to process image.");
+            } catch (err) {
+                console.error('Error compressing image:', err);
+                setError('Failed to process image.');
             }
         }
     };
 
     const handleRemoveExistingImage = (indexToRemove: number) => {
         const urlToRemove = formData.images[indexToRemove];
-        setImagesToRemove(prev => [...prev, urlToRemove]);
-
+        setImagesToRemove((prev) => [...prev, urlToRemove]);
         setFormData({
             ...formData,
-            images: formData.images.filter((_, index) => index !== indexToRemove)
+            images: formData.images.filter((_, index) => index !== indexToRemove),
         });
     };
 
     const handleRemoveNewImage = (indexToRemove: number) => {
-        setNewImageFiles(prev => prev.filter((_, index) => index !== indexToRemove));
+        setNewImageFiles((prev) => prev.filter((_, index) => index !== indexToRemove));
     };
 
     const handleAddVideo = () => {
@@ -155,7 +161,7 @@ export default function TechniqueForm() {
         }
         setFormData({
             ...formData,
-            videos: [...(formData.videos || []), trimmed]
+            videos: [...(formData.videos || []), trimmed],
         });
         setVideoInput('');
         setVideoInputError('');
@@ -164,7 +170,7 @@ export default function TechniqueForm() {
     const handleRemoveVideo = (indexToRemove: number) => {
         setFormData({
             ...formData,
-            videos: formData.videos?.filter((_, index) => index !== indexToRemove) || []
+            videos: formData.videos?.filter((_, index) => index !== indexToRemove) || [],
         });
     };
 
@@ -181,7 +187,7 @@ export default function TechniqueForm() {
         }
         setFormData({
             ...formData,
-            resources: [...(formData.resources || []), trimmed]
+            resources: [...(formData.resources || []), trimmed],
         });
         setResourceInput('');
         setResourceInputError('');
@@ -190,7 +196,7 @@ export default function TechniqueForm() {
     const handleRemoveResource = (indexToRemove: number) => {
         setFormData({
             ...formData,
-            resources: formData.resources?.filter((_, index) => index !== indexToRemove) || []
+            resources: formData.resources?.filter((_, index) => index !== indexToRemove) || [],
         });
     };
 
@@ -198,7 +204,7 @@ export default function TechniqueForm() {
         e.preventDefault();
 
         if (!currentUser) {
-            setError("You must be logged in to save techniques.");
+            setError('You must be logged in to save techniques.');
             return;
         }
 
@@ -206,30 +212,25 @@ export default function TechniqueForm() {
             setSubmitting(true);
             setError('');
 
-            // 1. Delete removed images from storage
             for (const url of imagesToRemove) {
                 if (url.includes('firebasestorage')) {
                     await deleteImage(url);
                 }
             }
 
-            // 2. Upload new images
             const newImageUrls = [];
             for (const file of newImageFiles) {
-                // Create a unique filename based on time and user ID
                 const timestamp = new Date().getTime();
                 const path = `techniques/${currentUser.uid}/${timestamp}_${file.name}`;
                 const url = await uploadImage(file, path);
                 newImageUrls.push(url);
             }
 
-            // 3. Combine existing remaining images with new ones
             const finalData = {
                 ...formData,
-                images: [...formData.images, ...newImageUrls]
+                images: [...formData.images, ...newImageUrls],
             };
 
-            // 4. Save to firestore
             if (isEditing && id) {
                 await updateTechnique(id, finalData);
                 await refreshTechniques();
@@ -247,20 +248,52 @@ export default function TechniqueForm() {
         }
     };
 
-    if (loading) return <Box display="flex" justifyContent="center" mt={8}><CircularProgress /></Box>;
+    if (loading) {
+        return (
+            <Box display="flex" justifyContent="center" mt={10}>
+                <CircularProgress />
+            </Box>
+        );
+    }
 
-    const selectedConnectedTechniques = allTechniques.filter(t =>
-        formData.connectedTechniques.includes(t.id) && t.id !== id
+    const selectedConnectedTechniques = allTechniques.filter(
+        (t) => formData.connectedTechniques.includes(t.id) && t.id !== id
     );
 
     return (
         <Container maxWidth="md">
-            <Paper elevation={3} sx={{ p: { xs: 2, md: 4 }, mt: 4, borderRadius: 2 }}>
-                <Typography variant="h4" component="h1" gutterBottom>
+            <Button
+                startIcon={<ArrowBackRounded />}
+                color="inherit"
+                onClick={() => navigate(isEditing ? `/techniques/${id}` : '/techniques')}
+                sx={{ mb: 2, color: 'text.secondary', pl: 1.5 }}
+            >
+                {isEditing ? 'Back to Technique' : 'Back to Techniques'}
+            </Button>
+
+            <Paper
+                elevation={0}
+                sx={{
+                    p: { xs: 2.5, sm: 4 },
+                    borderRadius: 6,
+                    bgcolor: theme.m3.surfaces.surfaceContainerLow,
+                    border: `1px solid ${theme.m3.surfaces.outlineVariant}`,
+                }}
+            >
+                <Typography variant="h1" sx={{ fontSize: { xs: '1.65rem', sm: '2rem' }, mb: 1 }}>
                     {isEditing ? 'Edit Technique' : 'Add New Technique'}
                 </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+                    Document details, videos, and connected transitions for this technique.
+                </Typography>
 
-                {error && <Alert severity="error" sx={{ mb: 3 }}>{error}</Alert>}
+                <Divider sx={{ mb: 3 }} />
+
+                {error && (
+                    <Alert severity="error" sx={{ mb: 3 }}>
+                        {error}
+                    </Alert>
+                )}
 
                 <form onSubmit={handleSubmit}>
                     <Grid container spacing={3}>
@@ -304,7 +337,9 @@ export default function TechniqueForm() {
                         </Grid>
 
                         <Grid size={{ xs: 12 }}>
-                            <Typography variant="subtitle2" gutterBottom>Images</Typography>
+                            <Typography variant="subtitle2" gutterBottom>
+                                Images
+                            </Typography>
                             <Box display="flex" gap={1} mb={2}>
                                 <input
                                     accept="image/*"
@@ -315,11 +350,7 @@ export default function TechniqueForm() {
                                     ref={fileInputRef}
                                 />
                                 <label htmlFor="icon-button-file">
-                                    <Button
-                                        variant="outlined"
-                                        component="span"
-                                        startIcon={<PhotoCamera />}
-                                    >
+                                    <Button variant="outlined" component="span" startIcon={<PhotoCameraRounded />}>
                                         Upload Image
                                     </Button>
                                 </label>
@@ -327,35 +358,52 @@ export default function TechniqueForm() {
 
                             {(formData.images.length > 0 || newImageFiles.length > 0) && (
                                 <Box display="flex" flexWrap="wrap" gap={2}>
-                                    {/* Existing Images */}
                                     {formData.images.map((img, index) => (
-                                        <Box key={`existing-${img}`} position="relative" width={100} height={100}>
-                                            <img src={img} alt={`Existing ${index}`} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 4 }} />
+                                        <Box key={`existing-${img}`} position="relative" width={104} height={104}>
+                                            <img
+                                                src={img}
+                                                alt={`Existing ${index}`}
+                                                style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 16 }}
+                                            />
                                             <Button
                                                 size="small"
                                                 color="error"
                                                 variant="contained"
-                                                sx={{ position: 'absolute', top: 0, right: 0, minWidth: 'auto', p: 0.5 }}
+                                                sx={{ position: 'absolute', top: 4, right: 4, minWidth: 26, height: 26, p: 0 }}
                                                 onClick={() => handleRemoveExistingImage(index)}
                                             >
-                                                X
+                                                ×
                                             </Button>
                                         </Box>
                                     ))}
 
-                                    {/* New Images Pending Upload */}
                                     {newImageFiles.map((file, index) => (
-                                        <Box key={`new-${file.name}-${file.size}`} position="relative" width={100} height={100}>
-                                            <img src={previewUrls[index]} alt={`New ${index}`} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 4, filter: 'brightness(0.7)' }} />
-                                            <Typography variant="caption" sx={{ position: 'absolute', bottom: 4, left: 4, color: 'white', fontWeight: 600 }}>New</Typography>
+                                        <Box key={`new-${file.name}-${file.size}`} position="relative" width={104} height={104}>
+                                            <img
+                                                src={previewUrls[index]}
+                                                alt={`New ${index}`}
+                                                style={{
+                                                    width: '100%',
+                                                    height: '100%',
+                                                    objectFit: 'cover',
+                                                    borderRadius: 16,
+                                                    filter: 'brightness(0.75)',
+                                                }}
+                                            />
+                                            <Typography
+                                                variant="caption"
+                                                sx={{ position: 'absolute', bottom: 6, left: 8, color: 'white', fontWeight: 700 }}
+                                            >
+                                                New
+                                            </Typography>
                                             <Button
                                                 size="small"
                                                 color="error"
                                                 variant="contained"
-                                                sx={{ position: 'absolute', top: 0, right: 0, minWidth: 'auto', p: 0.5 }}
+                                                sx={{ position: 'absolute', top: 4, right: 4, minWidth: 26, height: 26, p: 0 }}
                                                 onClick={() => handleRemoveNewImage(index)}
                                             >
-                                                X
+                                                ×
                                             </Button>
                                         </Box>
                                     ))}
@@ -364,27 +412,54 @@ export default function TechniqueForm() {
                         </Grid>
 
                         <Grid size={{ xs: 12 }}>
-                            <Typography variant="subtitle2" gutterBottom>Videos (YouTube)</Typography>
-                            <Box display="flex" gap={1} mb={2}>
+                            <Typography variant="subtitle2" gutterBottom>
+                                Videos (YouTube)
+                            </Typography>
+                            <Box display="flex" gap={1.5} mb={2}>
                                 <TextField
                                     label="Video URL"
                                     fullWidth
                                     size="small"
                                     value={videoInput}
-                                    onChange={(e) => { setVideoInput(e.target.value); setVideoInputError(''); }}
+                                    onChange={(e) => {
+                                        setVideoInput(e.target.value);
+                                        setVideoInputError('');
+                                    }}
                                     placeholder="https://youtube.com/watch?v=..."
                                     error={!!videoInputError}
                                     helperText={videoInputError}
                                 />
-                                <Button variant="outlined" onClick={handleAddVideo}>Add</Button>
+                                <Button variant="outlined" onClick={handleAddVideo} startIcon={<AddRounded />} sx={{ flexShrink: 0 }}>
+                                    Add
+                                </Button>
                             </Box>
 
                             {formData.videos && formData.videos.length > 0 && (
                                 <Box display="flex" flexDirection="column" gap={1}>
                                     {formData.videos.map((vid, index) => (
-                                        <Box key={index} display="flex" alignItems="center" gap={2}>
-                                            <Typography variant="body2" sx={{ flexGrow: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{vid}</Typography>
-                                            <Button size="small" color="error" onClick={() => handleRemoveVideo(index)}>Remove</Button>
+                                        <Box
+                                            key={index}
+                                            display="flex"
+                                            alignItems="center"
+                                            gap={2}
+                                            sx={{
+                                                px: 2,
+                                                py: 1,
+                                                borderRadius: 3,
+                                                bgcolor: theme.m3.surfaces.surfaceContainer,
+                                            }}
+                                        >
+                                            <Typography variant="body2" sx={{ flexGrow: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {vid}
+                                            </Typography>
+                                            <Button
+                                                size="small"
+                                                color="error"
+                                                startIcon={<DeleteOutlineRounded fontSize="small" />}
+                                                onClick={() => handleRemoveVideo(index)}
+                                            >
+                                                Remove
+                                            </Button>
                                         </Box>
                                     ))}
                                 </Box>
@@ -392,27 +467,54 @@ export default function TechniqueForm() {
                         </Grid>
 
                         <Grid size={{ xs: 12 }}>
-                            <Typography variant="subtitle2" gutterBottom>Other Resources</Typography>
-                            <Box display="flex" gap={1} mb={2}>
+                            <Typography variant="subtitle2" gutterBottom>
+                                Other Resources
+                            </Typography>
+                            <Box display="flex" gap={1.5} mb={2}>
                                 <TextField
                                     label="Resource URL"
                                     fullWidth
                                     size="small"
                                     value={resourceInput}
-                                    onChange={(e) => { setResourceInput(e.target.value); setResourceInputError(''); }}
+                                    onChange={(e) => {
+                                        setResourceInput(e.target.value);
+                                        setResourceInputError('');
+                                    }}
                                     placeholder="https://example.com/article"
                                     error={!!resourceInputError}
                                     helperText={resourceInputError}
                                 />
-                                <Button variant="outlined" onClick={handleAddResource}>Add</Button>
+                                <Button variant="outlined" onClick={handleAddResource} startIcon={<AddRounded />} sx={{ flexShrink: 0 }}>
+                                    Add
+                                </Button>
                             </Box>
 
                             {formData.resources && formData.resources.length > 0 && (
                                 <Box display="flex" flexDirection="column" gap={1}>
                                     {formData.resources.map((res, index) => (
-                                        <Box key={index} display="flex" alignItems="center" gap={2}>
-                                            <Typography variant="body2" sx={{ flexGrow: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{res}</Typography>
-                                            <Button size="small" color="error" onClick={() => handleRemoveResource(index)}>Remove</Button>
+                                        <Box
+                                            key={index}
+                                            display="flex"
+                                            alignItems="center"
+                                            gap={2}
+                                            sx={{
+                                                px: 2,
+                                                py: 1,
+                                                borderRadius: 3,
+                                                bgcolor: theme.m3.surfaces.surfaceContainer,
+                                            }}
+                                        >
+                                            <Typography variant="body2" sx={{ flexGrow: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {res}
+                                            </Typography>
+                                            <Button
+                                                size="small"
+                                                color="error"
+                                                startIcon={<DeleteOutlineRounded fontSize="small" />}
+                                                onClick={() => handleRemoveResource(index)}
+                                            >
+                                                Remove
+                                            </Button>
                                         </Box>
                                     ))}
                                 </Box>
@@ -422,13 +524,13 @@ export default function TechniqueForm() {
                         <Grid size={{ xs: 12 }}>
                             <Autocomplete
                                 multiple
-                                options={allTechniques.filter(t => t.id !== id)} // don't allow connecting to itself
+                                options={allTechniques.filter((t) => t.id !== id)}
                                 getOptionLabel={(option) => option.name}
                                 value={selectedConnectedTechniques}
                                 onChange={(_, newValue) => {
                                     setFormData({
                                         ...formData,
-                                        connectedTechniques: newValue.map(t => t.id)
+                                        connectedTechniques: newValue.map((t) => t.id),
                                     });
                                 }}
                                 renderInput={(params) => (
@@ -443,19 +545,14 @@ export default function TechniqueForm() {
                         </Grid>
 
                         <Grid size={{ xs: 12 }}>
-                            <Box display="flex" justifyContent="flex-end" gap={2} mt={2}>
+                            <Box display="flex" justifyContent="flex-end" gap={1.5} mt={1}>
                                 <Button
                                     variant="outlined"
-                                    onClick={() => navigate(isEditing ? `/techniques/${id}` : '/')}
+                                    onClick={() => navigate(isEditing ? `/techniques/${id}` : '/techniques')}
                                 >
                                     Cancel
                                 </Button>
-                                <Button
-                                    type="submit"
-                                    variant="contained"
-                                    color="primary"
-                                    disabled={submitting}
-                                >
+                                <Button type="submit" variant="contained" color="primary" disabled={submitting}>
                                     {submitting ? 'Saving...' : 'Save Technique'}
                                 </Button>
                             </Box>

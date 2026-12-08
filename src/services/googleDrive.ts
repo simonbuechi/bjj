@@ -1,7 +1,6 @@
 const DRIVE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_DRIVE_CLIENT_ID || '').trim();
 const DRIVE_FOLDER_ID = (import.meta.env.VITE_GOOGLE_DRIVE_FOLDER_ID || '1RlvISSTa-Cxyhgl1l2Lz16XRsuVa2mh-').trim();
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-const BUNNY_CDN_ORIGIN = 'https://bjj-amigo.b-cdn.net/';
 const TOKEN_STORAGE_KEY = 'bjj_gdrive_token';
 const EXPIRY_STORAGE_KEY = 'bjj_gdrive_token_expiry';
 const MAP_STORAGE_KEY = 'bjj_gdrive_file_map_v1';
@@ -46,14 +45,18 @@ export const isDriveConfigured = (): boolean => Boolean(DRIVE_CLIENT_ID);
 
 export const extractRelativeMediaPath = (url?: string): string => {
     if (!url) return '';
-    if (url.startsWith(BUNNY_CDN_ORIGIN)) {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
         try {
-            return decodeURIComponent(url.slice(BUNNY_CDN_ORIGIN.length));
+            return decodeURIComponent(new URL(url).pathname).replace(/^\/+/, '');
         } catch {
-            return url.slice(BUNNY_CDN_ORIGIN.length);
+            return url.replace(/^https?:\/\/[^/]+\/?/, '');
         }
     }
-    return url.replace(/^\/+/, '');
+    try {
+        return decodeURIComponent(url).replace(/^\/+/, '');
+    } catch {
+        return url.replace(/^\/+/, '');
+    }
 };
 
 export const getDriveAccessToken = (): string | null => {

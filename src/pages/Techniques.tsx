@@ -1,6 +1,40 @@
 import { useState, useEffect } from 'react';
-import { Typography, Box, Grid, CircularProgress, Alert, Container, ToggleButtonGroup, ToggleButton, Paper, List, ListItem, ListItemText, Chip, FormControl, InputLabel, Select, MenuItem, Tooltip, Accordion, AccordionSummary, AccordionDetails } from '@mui/material';
-import { ViewModule, ViewList, ChevronRight, FilterList, ExpandMore, PlayCircleOutline, Link as LinkIcon } from '@mui/icons-material';
+import {
+    Typography,
+    Box,
+    Grid,
+    CircularProgress,
+    Alert,
+    Container,
+    ToggleButtonGroup,
+    ToggleButton,
+    Paper,
+    List,
+    ListItem,
+    ListItemText,
+    Chip,
+    FormControl,
+    InputLabel,
+    Select,
+    MenuItem,
+    Tooltip,
+    Accordion,
+    AccordionSummary,
+    AccordionDetails,
+    Button,
+    useTheme,
+} from '@mui/material';
+import {
+    ViewModuleRounded,
+    ViewListRounded,
+    ChevronRightRounded,
+    FilterListRounded,
+    ExpandMoreRounded,
+    PlayCircleOutline,
+    Link as LinkIcon,
+    AddRounded,
+    ClearRounded,
+} from '@mui/icons-material';
 import { Link as RouterLink } from 'react-router-dom';
 import { getUserProfile } from '../services/db';
 import type { TechniqueType, UserProfile } from '../types';
@@ -10,6 +44,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTechniques } from '../context/TechniquesContext';
 
 const Techniques = () => {
+    const theme = useTheme();
     const { currentUser } = useAuth();
     const { techniques, loading: techniquesLoading, error: techniquesError, loadTechniques } = useTechniques();
     const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -19,17 +54,16 @@ const Techniques = () => {
     const [markerFilter, setMarkerFilter] = useState<'all' | 'favorite' | 'learning' | 'toLearn'>('all');
     const [skillFilter, setSkillFilter] = useState<number | 'all'>('all');
 
-    const displayedTechniques = techniques.filter(tech => {
-        // filter by type
+    const hasActiveFilters = filter !== 'all' || markerFilter !== 'all' || skillFilter !== 'all';
+
+    const displayedTechniques = techniques.filter((tech) => {
         if (filter !== 'all' && tech.type !== filter) return false;
 
-        // filter by marker (only if a profile is present and specifically filtering)
         if (currentUser && profile && markerFilter !== 'all') {
             const techStatus = profile.markedTechniques?.[tech.id];
             if (!techStatus || !techStatus[markerFilter]) return false;
         }
 
-        // filter by skill level
         if (currentUser && profile && skillFilter !== 'all') {
             const techStatus = profile.markedTechniques?.[tech.id];
             if (!techStatus || techStatus.skillLevel !== skillFilter) return false;
@@ -50,7 +84,6 @@ const Techniques = () => {
                 setProfile(userProfile);
             } catch (err) {
                 console.error(err);
-                // Profile error isn't fatal to seeing the list
             }
         };
 
@@ -60,20 +93,24 @@ const Techniques = () => {
     const loading = techniquesLoading && techniques.length === 0;
     const currentError = error || techniquesError;
 
-
-
     const handleViewChange = (
         _event: React.MouseEvent<HTMLElement>,
-        newView: 'grid' | 'list' | null,
+        newView: 'grid' | 'list' | null
     ) => {
         if (newView !== null) {
             setViewMode(newView);
         }
     };
 
+    const handleClearFilters = () => {
+        setFilter('all');
+        setMarkerFilter('all');
+        setSkillFilter('all');
+    };
+
     if (loading) {
         return (
-            <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'center', mt: 10 }}>
                 <CircularProgress />
             </Box>
         );
@@ -81,56 +118,101 @@ const Techniques = () => {
 
     return (
         <Container maxWidth="lg">
-            {techniques.length > 0 && (
-                <Box sx={{ mb: { xs: 2, md: 4 }, display: 'flex', flexDirection: 'column', gap: { xs: 1.5, md: 2 } }}>
-
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Typography variant="h4" component="h1">
+            {/* Expressive Page Header */}
+            <Box
+                sx={{
+                    mb: { xs: 2.5, md: 3.5 },
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                }}
+            >
+                <Box
+                    sx={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: { xs: 'flex-start', sm: 'center' },
+                        flexWrap: 'wrap',
+                        gap: 2,
+                    }}
+                >
+                    <Box>
+                        <Typography variant="h1" sx={{ fontSize: { xs: '1.45rem', md: '1.7rem' } }}>
                             Techniques
                         </Typography>
-
-                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                            <ToggleButtonGroup
-                                value={viewMode}
-                                exclusive
-                                onChange={handleViewChange}
-                                aria-label="view mode"
-                                size="small"
-                            >
-                                <ToggleButton value="grid" aria-label="grid view">
-                                    <ViewModule />
-                                </ToggleButton>
-                                <ToggleButton value="list" aria-label="list view">
-                                    <ViewList />
-                                </ToggleButton>
-                            </ToggleButtonGroup>
-                        </Box>
+                        {techniques.length > 0 && (
+                            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
+                                Showing {displayedTechniques.length} of {techniques.length} techniques
+                            </Typography>
+                        )}
                     </Box>
 
+                    <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+                        {currentUser && (
+                            <Button
+                                component={RouterLink}
+                                to="/techniques/new"
+                                variant="contained"
+                                color="primary"
+                                size="small"
+                                startIcon={<AddRounded />}
+                            >
+                                Add Technique
+                            </Button>
+                        )}
+                        <ToggleButtonGroup
+                            value={viewMode}
+                            exclusive
+                            onChange={handleViewChange}
+                            aria-label="view mode"
+                            size="small"
+                        >
+                            <ToggleButton value="grid" aria-label="grid view" sx={{ px: 1.5 }}>
+                                <ViewModuleRounded fontSize="small" />
+                            </ToggleButton>
+                            <ToggleButton value="list" aria-label="list view" sx={{ px: 1.5 }}>
+                                <ViewListRounded fontSize="small" />
+                            </ToggleButton>
+                        </ToggleButtonGroup>
+                    </Box>
+                </Box>
+
+                {techniques.length > 0 && (
                     <Accordion
                         elevation={0}
-                        variant="outlined"
                         defaultExpanded={typeof window !== 'undefined' && window.innerWidth > 900}
-                        sx={{ borderRadius: 2, '&:before': { display: 'none' } }}
                     >
                         <AccordionSummary
-                            expandIcon={<ExpandMore />}
+                            expandIcon={<ExpandMoreRounded />}
                             aria-controls="filter-content"
                             id="filter-header"
-                            sx={{ bgcolor: 'background.paper', borderRadius: 2 }}
+                            sx={{ px: 2.5 }}
                         >
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                <FilterList color="action" />
-                                <Typography fontWeight={600}>Filters</Typography>
-
-                                {(filter !== 'all' || markerFilter !== 'all' || skillFilter !== 'all') && (
-                                    <Chip label="Active" size="small" color="primary" sx={{ ml: 1, height: 20 }} />
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+                                <FilterListRounded color="primary" fontSize="small" />
+                                <Typography fontWeight={700} variant="subtitle1">
+                                    Filters
+                                </Typography>
+                                {hasActiveFilters && (
+                                    <Chip
+                                        label="Active"
+                                        size="small"
+                                        sx={{
+                                            height: 22,
+                                            background: theme.m3.gradients.primary,
+                                            color: '#FFFFFF',
+                                            fontWeight: 600,
+                                        }}
+                                    />
                                 )}
                             </Box>
                         </AccordionSummary>
-                        <AccordionDetails sx={{ p: { xs: 1.5, sm: 2 } }}>
-                            <Box sx={{ display: 'flex', gap: { xs: 1.5, md: 2 }, alignItems: 'center', flexWrap: 'wrap' }}>
-                                <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 200 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}>
+                        <AccordionDetails sx={{ px: 2.5, pb: 2.5, pt: 0.5 }}>
+                            <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <FormControl
+                                    size="small"
+                                    sx={{ minWidth: { xs: '100%', sm: 190 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}
+                                >
                                     <InputLabel id="technique-filter-label">Filter by Type</InputLabel>
                                     <Select
                                         labelId="technique-filter-label"
@@ -152,14 +234,19 @@ const Techniques = () => {
 
                                 {currentUser && (
                                     <>
-                                        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}>
+                                        <FormControl
+                                            size="small"
+                                            sx={{ minWidth: { xs: '100%', sm: 160 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}
+                                        >
                                             <InputLabel id="marker-filter-label">Marker</InputLabel>
                                             <Select
                                                 labelId="marker-filter-label"
                                                 id="marker-filter"
                                                 value={markerFilter}
                                                 label="Marker"
-                                                onChange={(e) => setMarkerFilter(e.target.value as 'all' | 'favorite' | 'learning' | 'toLearn')}
+                                                onChange={(e) =>
+                                                    setMarkerFilter(e.target.value as 'all' | 'favorite' | 'learning' | 'toLearn')
+                                                }
                                                 sx={{ textTransform: 'capitalize' }}
                                             >
                                                 <MenuItem value="all">All Markers</MenuItem>
@@ -169,7 +256,10 @@ const Techniques = () => {
                                             </Select>
                                         </FormControl>
 
-                                        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 150 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}>
+                                        <FormControl
+                                            size="small"
+                                            sx={{ minWidth: { xs: '100%', sm: 160 }, flex: { xs: '1 1 100%', sm: '1 1 auto' } }}
+                                        >
                                             <InputLabel id="skill-filter-label">Skill Level</InputLabel>
                                             <Select
                                                 labelId="skill-filter-label"
@@ -188,16 +278,32 @@ const Techniques = () => {
                                         </FormControl>
                                     </>
                                 )}
+
+                                {hasActiveFilters && (
+                                    <Button
+                                        size="small"
+                                        variant="text"
+                                        color="secondary"
+                                        startIcon={<ClearRounded fontSize="small" />}
+                                        onClick={handleClearFilters}
+                                    >
+                                        Reset
+                                    </Button>
+                                )}
                             </Box>
                         </AccordionDetails>
                     </Accordion>
-                </Box>
+                )}
+            </Box>
+
+            {currentError && (
+                <Alert severity="error" sx={{ mb: 3 }}>
+                    {currentError}
+                </Alert>
             )}
 
-            {currentError && <Alert severity="error" sx={{ mb: 4 }}>{currentError}</Alert>}
-
             {techniques.length === 0 && !currentError ? (
-                <Alert severity="info" sx={{ mt: 4 }}>
+                <Alert severity="info" sx={{ mt: 3 }}>
                     No techniques found. Log in to add some techniques to the database.
                 </Alert>
             ) : displayedTechniques.length === 0 ? (
@@ -205,7 +311,7 @@ const Techniques = () => {
                     No techniques match the selected filter.
                 </Alert>
             ) : viewMode === 'grid' ? (
-                <Grid container spacing={{ xs: 2, md: 3 }}>
+                <Grid container spacing={{ xs: 2, md: 2.75 }}>
                     {displayedTechniques.map((technique) => (
                         <Grid size={{ xs: 12, sm: 6, md: 4 }} key={technique.id}>
                             <TechniqueCard technique={technique} userProfile={profile} />
@@ -213,7 +319,15 @@ const Techniques = () => {
                     ))}
                 </Grid>
             ) : (
-                <Paper variant="outlined" sx={{ borderRadius: 2 }}>
+                <Paper
+                    elevation={0}
+                    sx={{
+                        borderRadius: 6,
+                        overflow: 'hidden',
+                        bgcolor: theme.m3.surfaces.surfaceContainerLow,
+                        border: `1px solid ${theme.m3.surfaces.outlineVariant}`,
+                    }}
+                >
                     <List disablePadding>
                         {displayedTechniques.map((technique, index) => (
                             <ListItem
@@ -224,13 +338,17 @@ const Techniques = () => {
                                 sx={{
                                     textDecoration: 'none',
                                     color: 'inherit',
-                                    '&:hover': { bgcolor: 'action.hover' },
-                                    py: { xs: 1.5, md: 2 }
+                                    px: { xs: 2, sm: 3 },
+                                    py: { xs: 1.75, md: 2 },
+                                    transition: `background-color ${theme.m3.motion.expressiveFast}`,
+                                    '&:hover': {
+                                        bgcolor: theme.m3.surfaces.surfaceContainerHigh,
+                                    },
                                 }}
                             >
                                 <ListItemText
                                     primary={
-                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap' }}>
                                             <Typography variant="body1" fontWeight={600}>
                                                 {technique.name}
                                             </Typography>
@@ -251,21 +369,19 @@ const Techniques = () => {
                                                 </Tooltip>
                                             )}
                                             {profile?.markedTechniques?.[technique.id] && (
-                                                <Box sx={{ ml: 1 }}>
+                                                <Box sx={{ ml: 0.5 }}>
                                                     <MarkerIcons status={profile.markedTechniques[technique.id]} />
                                                 </Box>
                                             )}
                                         </Box>
                                     }
                                 />
-                                <ChevronRight color="action" />
+                                <ChevronRightRounded color="action" />
                             </ListItem>
                         ))}
                     </List>
                 </Paper>
             )}
-
-
         </Container>
     );
 };
