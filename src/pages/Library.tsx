@@ -18,6 +18,7 @@ import {
     DialogActions,
     IconButton,
     CircularProgress,
+    LinearProgress,
     Alert,
     Button,
     Stack,
@@ -59,7 +60,9 @@ import {
     EditNote as EditNoteIcon,
     DeleteOutline as DeleteOutlineIcon,
     BookmarkAdded as BookmarkAddedIcon,
-    Flag as FlagIcon
+    Flag as FlagIcon,
+    CloudQueue as CloudQueueIcon,
+    CloudDone as CloudDoneIcon
 } from '@mui/icons-material';
 import type { LibraryClip, UserProfile, MarkedStatus, LibraryWatchActivity } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -70,11 +73,37 @@ import {
     clearLibraryWatchHistory,
     removeLibraryWatchHistoryItem
 } from '../services/db';
+import {
+    isDriveConfigured,
+    getDriveAccessToken,
+    connectGoogleDrive,
+    disconnectGoogleDrive,
+    loadDriveFileMap,
+    indexDriveFolder,
+    extractRelativeMediaPath,
+    fetchDriveVideoBlobUrl,
+    fetchDriveThumbBlobUrl
+} from '../services/googleDrive';
 import MarkerIcons from '../components/techniques/MarkerIcons';
 
 type TranscriptSegment = [number, number, string]; // [startSec, endSec, text]
 
 const ITEMS_PER_PAGE = 24;
+const BUNNY_CDN_ORIGIN = 'https://bjj-amigo.b-cdn.net';
+const MEDIA_BASE_URL = (import.meta.env.VITE_MEDIA_BASE_URL || '').replace(/\/+$/, '');
+
+const resolveMediaUrl = (url?: string): string => {
+    if (!url) return '';
+    if (MEDIA_BASE_URL && url.startsWith(BUNNY_CDN_ORIGIN)) {
+        const relPath = url.slice(BUNNY_CDN_ORIGIN.length);
+        const encodedPath = relPath
+            .split('/')
+            .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+            .join('/');
+        return `${MEDIA_BASE_URL}${encodedPath}`;
+    }
+    return url;
+};
 
 const updateClipStatusHelper = (
     currentProfile: UserProfile,
@@ -163,6 +192,20 @@ export default function Library() {
     const [isFullWindow, setIsFullWindow] = useState(false);
     const [showSideTranscript, setShowSideTranscript] = useState(true);
 
+    // Google Drive OAuth & Media Playback States (used when VITE_MEDIA_BASE_URL is not set)
+    const useGoogleDriveMode = !MEDIA_BASE_URL && isDriveConfigured();
+    const [driveConnected, setDriveConnected] = useState<boolean>(() => Boolean(getDriveAccessToken()));
+    const [driveConnecting, setDriveConnecting] = useState(false);
+    const [driveIndexing, setDriveIndexing] = useState(false);
+    const [driveIndexedCount, setDriveIndexedCount] = useState(0);
+    const [driveFileMap, setDriveFileMap] = useState<Record<string, string>>({});
+    const [driveMapLoaded, setDriveMapLoaded] = useState(false);
+    const [driveThumbUrls, setDriveThumbUrls] = useState<Record<string, string>>({});
+    const [driveVideoUrl, setDriveVideoUrl] = useState<string | null>(null);
+    const [driveVideoLoading, setDriveVideoLoading] = useState(false);
+    const [driveVideoProgress, setDriveVideoProgress] = useState(0);
+    const [driveVideoError, setDriveVideoError] = useState<string | null>(null);
+
     // Live Transcript States
     const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([]);
     const [loadingTranscript, setLoadingTranscript] = useState(false);
@@ -175,6 +218,152 @@ export default function Library() {
     const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
     const activeSegmentRef = useRef<HTMLDivElement | null>(null);
     const listTopRef = useRef<HTMLDivElement>(null);
+
+    // Load Google Drive file map when in Google Drive mode
+    useEffect(() => {
+        if (!useGoogleDriveMode) return;
+        let isMounted = true;
+        loadDriveFileMap().then((map) => {
+            if (isMounted) {
+                setDriveFileMap(map);
+                setDriveMapLoaded(true);
+            }
+        });
+        return () => {
+            isMounted = false;
+        };
+    }, [useGoogleDriveMode]);
+
+    // Auto-index the Google Drive folder once connected if map is empty
+    useEffect(() => {
+        if (!useGoogleDriveMode || !driveConnected || !driveMapLoaded || driveIndexing) return;
+        if (Object.keys(driveFileMap).length > 0) return;
+
+        let isMounted = true;
+        setDriveIndexing(true);
+        setDriveIndexedCount(0);
+        setDriveVideoError(null);
+
+        indexDriveFolder((count) => {
+            if (isMounted) setDriveIndexedCount(count);
+        })
+            .then((map) => {
+                if (isMounted) {
+                    setDriveFileMap(map);
+                    setDriveIndexing(false);
+                }
+            })
+            .catch((err: any) => {
+                if (!isMounted) return;
+                if (err?.message === 'DRIVE_AUTH_EXPIRED' || err?.message === 'DRIVE_AUTH_REQUIRED') {
+                    setDriveConnected(false);
+                }
+                setDriveVideoError(err?.message || 'Failed to index Google Drive folder.');
+                setDriveIndexing(false);
+            });
+
+        return () => {
+            isMounted = false;
+        };
+    }, [useGoogleDriveMode, driveConnected, driveMapLoaded, driveFileMap, driveIndexing]);
+
+    const handleConnectDrive = useCallback(async () => {
+        try {
+            setDriveConnecting(true);
+            setDriveVideoError(null);
+            await connectGoogleDrive();
+            setDriveConnected(true);
+        } catch (err: any) {
+            setDriveVideoError(err?.message || 'Could not connect to Google Drive.');
+        } finally {
+            setDriveConnecting(false);
+        }
+    }, []);
+
+    const handleDisconnectDrive = useCallback(() => {
+        disconnectGoogleDrive();
+        setDriveConnected(false);
+        setDriveVideoUrl(null);
+    }, []);
+
+    // Fetch selected video from Google Drive as Blob URL when in Drive mode
+    useEffect(() => {
+        if (!useGoogleDriveMode || !selectedClip) {
+            setDriveVideoUrl(null);
+            setDriveVideoLoading(false);
+            setDriveVideoProgress(0);
+            setDriveVideoError(null);
+            return;
+        }
+
+        if (!driveConnected) {
+            setDriveVideoUrl(null);
+            setDriveVideoLoading(false);
+            setDriveVideoError(null);
+            return;
+        }
+
+        const relPath = extractRelativeMediaPath(selectedClip.cdn_url);
+        const fileId = driveFileMap[relPath];
+        if (!fileId) {
+            setDriveVideoUrl(null);
+            setDriveVideoLoading(false);
+            if (driveIndexing || !driveMapLoaded) {
+                setDriveVideoError(null);
+            } else {
+                setDriveVideoError(
+                    Object.keys(driveFileMap).length === 0
+                        ? 'Google Drive folder has not finished indexing yet.'
+                        : `Clip not found in Google Drive folder (${relPath}).`
+                );
+            }
+            return;
+        }
+
+        const controller = new AbortController();
+        let objectUrlToRevoke: string | null = null;
+        let isMounted = true;
+
+        setDriveVideoLoading(true);
+        setDriveVideoProgress(0);
+        setDriveVideoError(null);
+        setDriveVideoUrl(null);
+
+        fetchDriveVideoBlobUrl(
+            fileId,
+            (pct) => {
+                if (isMounted) setDriveVideoProgress(pct);
+            },
+            controller.signal
+        )
+            .then((blobUrl) => {
+                if (!isMounted) {
+                    URL.revokeObjectURL(blobUrl);
+                    return;
+                }
+                objectUrlToRevoke = blobUrl;
+                setDriveVideoUrl(blobUrl);
+                setDriveVideoLoading(false);
+            })
+            .catch((err: any) => {
+                if (!isMounted || err?.name === 'AbortError') return;
+                if (err?.message === 'DRIVE_AUTH_EXPIRED' || err?.message === 'DRIVE_AUTH_REQUIRED') {
+                    setDriveConnected(false);
+                    setDriveVideoError('Your Google Drive session expired. Click below to reconnect.');
+                } else {
+                    setDriveVideoError(err?.message || 'Failed to load video from Google Drive.');
+                }
+                setDriveVideoLoading(false);
+            });
+
+        return () => {
+            isMounted = false;
+            controller.abort();
+            if (objectUrlToRevoke) {
+                URL.revokeObjectURL(objectUrlToRevoke);
+            }
+        };
+    }, [useGoogleDriveMode, selectedClip, driveConnected, driveFileMap, driveIndexing, driveMapLoaded]);
 
     // Load User Profile
     useEffect(() => {
@@ -653,6 +842,42 @@ export default function Library() {
         return filteredClips.slice(start, start + ITEMS_PER_PAGE);
     }, [filteredClips, page]);
 
+    // Lazily fetch Drive thumbnails for visible page clips
+    useEffect(() => {
+        if (!useGoogleDriveMode || !driveConnected || Object.keys(driveFileMap).length === 0) return;
+        let cancelled = false;
+
+        const thumbsToLoad = paginatedClips
+            .map((c) => extractRelativeMediaPath(c.thumb))
+            .filter((rel) => rel && driveFileMap[rel] && !driveThumbUrls[rel]);
+
+        thumbsToLoad.forEach((rel) => {
+            const fileId = driveFileMap[rel];
+            fetchDriveThumbBlobUrl(fileId).then((blobUrl) => {
+                if (!cancelled && blobUrl) {
+                    setDriveThumbUrls((prev) => (prev[rel] ? prev : { ...prev, [rel]: blobUrl }));
+                }
+            });
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [useGoogleDriveMode, driveConnected, driveFileMap, paginatedClips, driveThumbUrls]);
+
+    const getThumbSrc = useCallback(
+        (thumbUrl?: string) => {
+            const fallback = `${import.meta.env.BASE_URL}logo.webp`;
+            if (!thumbUrl) return fallback;
+            if (useGoogleDriveMode) {
+                const rel = extractRelativeMediaPath(thumbUrl);
+                return driveThumbUrls[rel] || fallback;
+            }
+            return resolveMediaUrl(thumbUrl) || fallback;
+        },
+        [useGoogleDriveMode, driveThumbUrls]
+    );
+
     // Find Previous & Next clips in the current filtered list for seamless study
     const adjacentClips = useMemo(() => {
         if (!selectedClip) return { prev: null, next: null };
@@ -743,24 +968,53 @@ export default function Library() {
                     </Typography>
                 </Box>
 
-                {/* Activity Log Button in Header */}
-                <Button
-                    variant="outlined"
-                    color="primary"
-                    startIcon={<HistoryIcon />}
-                    onClick={() => setActivityLogOpen(true)}
-                    sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
-                >
-                    Activity Log
-                    {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
-                        <Chip
-                            label={profile.libraryHistory.length}
-                            size="small"
-                            color="primary"
-                            sx={{ ml: 1, height: 20, fontSize: '0.72rem', fontWeight: 700 }}
-                        />
+                {/* Header Action Buttons */}
+                <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
+                    {useGoogleDriveMode && (
+                        driveConnected ? (
+                            <Tooltip title="Connected to Google Drive. Click X to disconnect.">
+                                <Chip
+                                    icon={driveIndexing ? <CircularProgress size={14} color="inherit" /> : <CloudDoneIcon />}
+                                    label={driveIndexing ? `Indexing Drive (${driveIndexedCount.toLocaleString()})...` : 'Drive Connected'}
+                                    color={driveIndexing ? 'primary' : 'success'}
+                                    variant="outlined"
+                                    onDelete={driveIndexing ? undefined : handleDisconnectDrive}
+                                    sx={{ height: 42, px: 0.75, borderRadius: 2, fontWeight: 600 }}
+                                />
+                            </Tooltip>
+                        ) : (
+                            <Button
+                                variant="contained"
+                                color="primary"
+                                startIcon={driveConnecting ? <CircularProgress size={16} color="inherit" /> : <CloudQueueIcon />}
+                                disabled={driveConnecting}
+                                onClick={handleConnectDrive}
+                                sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
+                            >
+                                {driveConnecting ? 'Connecting...' : 'Connect Google Drive'}
+                            </Button>
+                        )
                     )}
-                </Button>
+
+                    {/* Activity Log Button in Header */}
+                    <Button
+                        variant="outlined"
+                        color="primary"
+                        startIcon={<HistoryIcon />}
+                        onClick={() => setActivityLogOpen(true)}
+                        sx={{ height: 42, px: 2, borderRadius: 2, fontWeight: 600, whiteSpace: 'nowrap' }}
+                    >
+                        Activity Log
+                        {profile?.libraryHistory && profile.libraryHistory.length > 0 && (
+                            <Chip
+                                label={profile.libraryHistory.length}
+                                size="small"
+                                color="primary"
+                                sx={{ ml: 1, height: 20, fontSize: '0.72rem', fontWeight: 700 }}
+                            />
+                        )}
+                    </Button>
+                </Stack>
             </Box>
 
             {/* Error Display */}
@@ -1235,7 +1489,7 @@ export default function Library() {
                                     <Box sx={{ position: 'relative', pt: '56.25%', bgcolor: 'black' }}>
                                         <CardMedia
                                             component="img"
-                                            image={clip.thumb || `${import.meta.env.BASE_URL}logo.webp`}
+                                            image={getThumbSrc(clip.thumb)}
                                             alt={clip.title}
                                             loading="lazy"
                                             sx={{
@@ -1643,37 +1897,98 @@ export default function Library() {
                                         alignItems: 'center',
                                         justifyContent: 'center',
                                         flexShrink: 0,
+                                        minHeight: useGoogleDriveMode && (!driveConnected || driveVideoLoading || driveVideoError) ? 240 : undefined,
                                         maxHeight: isFullWindow ? '68vh' : (showSideTranscript ? '46vh' : '56vh')
                                     }}
                                 >
-                                    <video
-                                        ref={videoRef}
-                                        key={selectedClip.cdn_url}
-                                        controls
-                                        autoPlay
-                                        playsInline
-                                        onTimeUpdate={handleTimeUpdate}
-                                        poster={selectedClip.thumb}
-                                        style={{
-                                            width: '100%',
-                                            height: 'auto',
-                                            maxHeight: isFullWindow ? '68vh' : (showSideTranscript ? '46vh' : '56vh'),
-                                            objectFit: 'contain',
-                                            display: 'block'
-                                        }}
-                                    >
-                                        <source src={selectedClip.cdn_url} type="video/mp4" />
-                                        {vttTrackUrl && (
-                                            <track
-                                                label="English"
-                                                kind="subtitles"
-                                                srcLang="en"
-                                                src={vttTrackUrl}
-                                                default
+                                    {useGoogleDriveMode && !driveConnected ? (
+                                        <Box sx={{ p: 4, textAlign: 'center', color: 'white', maxWidth: 420 }}>
+                                            <CloudQueueIcon sx={{ fontSize: 48, color: 'primary.light', mb: 1.5 }} />
+                                            <Typography variant="subtitle1" fontWeight={700} gutterBottom>
+                                                Connect Google Drive to Stream
+                                            </Typography>
+                                            <Typography variant="body2" sx={{ color: 'grey.400', mb: 2.5 }}>
+                                                Sign in with your Google account to stream this private clip directly from your Google Drive with live synchronized transcript.
+                                            </Typography>
+                                            {driveVideoError && (
+                                                <Alert severity="warning" sx={{ mb: 2, textAlign: 'left' }}>
+                                                    {driveVideoError}
+                                                </Alert>
+                                            )}
+                                            <Button
+                                                variant="contained"
+                                                color="primary"
+                                                startIcon={driveConnecting ? <CircularProgress size={16} color="inherit" /> : <CloudQueueIcon />}
+                                                disabled={driveConnecting}
+                                                onClick={handleConnectDrive}
+                                            >
+                                                {driveConnecting ? 'Connecting...' : 'Connect Google Drive'}
+                                            </Button>
+                                        </Box>
+                                    ) : useGoogleDriveMode && driveIndexing ? (
+                                        <Box sx={{ p: 4, width: '100%', maxWidth: 400, textAlign: 'center', color: 'white' }}>
+                                            <CircularProgress size={36} sx={{ mb: 2 }} />
+                                            <Typography variant="body2" fontWeight={600} sx={{ mb: 0.5 }}>
+                                                Indexing your Google Drive library (one-time)...
+                                            </Typography>
+                                            <Typography variant="caption" sx={{ color: 'grey.400' }}>
+                                                Found {driveIndexedCount.toLocaleString()} files so far
+                                            </Typography>
+                                        </Box>
+                                    ) : useGoogleDriveMode && driveVideoLoading ? (
+                                        <Box sx={{ p: 4, width: '100%', maxWidth: 380, textAlign: 'center', color: 'white' }}>
+                                            <CircularProgress size={36} sx={{ mb: 2 }} />
+                                            <Typography variant="body2" fontWeight={600} sx={{ mb: 1 }}>
+                                                Loading clip from Google Drive... {driveVideoProgress}%
+                                            </Typography>
+                                            <LinearProgress
+                                                variant={driveVideoProgress > 0 ? 'determinate' : 'indeterminate'}
+                                                value={driveVideoProgress}
+                                                sx={{ height: 6, borderRadius: 3 }}
                                             />
-                                        )}
-                                        Your browser does not support HTML5 video playback.
-                                    </video>
+                                        </Box>
+                                    ) : useGoogleDriveMode && driveVideoError ? (
+                                        <Box sx={{ p: 3, textAlign: 'center', color: 'white', maxWidth: 460 }}>
+                                            <Alert severity="error" sx={{ mb: 2, textAlign: 'left' }}>
+                                                {driveVideoError}
+                                            </Alert>
+                                            <Button variant="outlined" color="inherit" onClick={handleConnectDrive}>
+                                                Reconnect Google Drive
+                                            </Button>
+                                        </Box>
+                                    ) : (
+                                        <video
+                                            ref={videoRef}
+                                            key={useGoogleDriveMode ? (driveVideoUrl || selectedClip.id) : resolveMediaUrl(selectedClip.cdn_url)}
+                                            controls
+                                            autoPlay
+                                            playsInline
+                                            onTimeUpdate={handleTimeUpdate}
+                                            poster={getThumbSrc(selectedClip.thumb)}
+                                            style={{
+                                                width: '100%',
+                                                height: 'auto',
+                                                maxHeight: isFullWindow ? '68vh' : (showSideTranscript ? '46vh' : '56vh'),
+                                                objectFit: 'contain',
+                                                display: 'block'
+                                            }}
+                                        >
+                                            <source
+                                                src={useGoogleDriveMode ? (driveVideoUrl || '') : resolveMediaUrl(selectedClip.cdn_url)}
+                                                type="video/mp4"
+                                            />
+                                            {vttTrackUrl && (
+                                                <track
+                                                    label="English"
+                                                    kind="subtitles"
+                                                    srcLang="en"
+                                                    src={vttTrackUrl}
+                                                    default
+                                                />
+                                            )}
+                                            Your browser does not support HTML5 video playback.
+                                        </video>
+                                    )}
                                 </Box>
 
                                 {/* Structured Taxonomy Badges */}
@@ -2226,7 +2541,7 @@ export default function Library() {
                                         >
                                             <Avatar
                                                 variant="rounded"
-                                                src={activity.thumb}
+                                                src={getThumbSrc(activity.thumb)}
                                                 sx={{ width: 72, height: 48, bgcolor: 'black', flexShrink: 0 }}
                                             >
                                                 <PlayArrowIcon />
