@@ -12,47 +12,41 @@ interface PwaContextType {
 
 const PwaContext = createContext<PwaContextType | undefined>(undefined);
 
-// Global variable to capture the event before the provider mounts
+// Capture beforeinstallprompt if it fires before React mounts
 let earlyDeferredPrompt: BeforeInstallPromptEvent | null = null;
 
 if (typeof window !== 'undefined') {
     window.addEventListener('beforeinstallprompt', (e) => {
-        // Prevent the mini-infobar from appearing on mobile
         e.preventDefault();
         earlyDeferredPrompt = e as BeforeInstallPromptEvent;
-        console.log('early beforeinstallprompt event captured');
     });
 }
 
 export const PwaProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(earlyDeferredPrompt);
-    const [isInstallable, setIsInstallable] = useState(!!earlyDeferredPrompt);
+    const [isInstallable, setIsInstallable] = useState(Boolean(earlyDeferredPrompt));
 
     useEffect(() => {
-
-        const handler = (e: Event) => {
-            // Prevent the mini-infobar from appearing on mobile
+        const handleBeforeInstall = (e: Event) => {
             e.preventDefault();
-            // Stash the event so it can be triggered later.
             const promptEvent = e as BeforeInstallPromptEvent;
-            setDeferredPrompt(promptEvent);
             earlyDeferredPrompt = promptEvent;
-            // Update UI notify the user they can install the PWA
+            setDeferredPrompt(promptEvent);
             setIsInstallable(true);
-            console.log('beforeinstallprompt event fired');
         };
 
-        window.addEventListener('beforeinstallprompt', handler);
-
-        window.addEventListener('appinstalled', () => {
-            // Clear the deferredPrompt so it can be garbage collected
+        const handleAppInstalled = () => {
+            earlyDeferredPrompt = null;
             setDeferredPrompt(null);
             setIsInstallable(false);
-            console.log('PWA was installed');
-        });
+        };
+
+        window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+        window.addEventListener('appinstalled', handleAppInstalled);
 
         return () => {
-            window.removeEventListener('beforeinstallprompt', handler);
+            window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+            window.removeEventListener('appinstalled', handleAppInstalled);
         };
     }, []);
 
@@ -60,14 +54,12 @@ export const PwaProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (!deferredPrompt) {
             return;
         }
-        // Show the install prompt
         await deferredPrompt.prompt();
-        // Wait for the user to respond to the prompt
-        const { outcome } = await deferredPrompt.userChoice;
-        // We've used the prompt, and can't use it again, throw it away
-        if (outcome === 'accepted') {
-            setIsInstallable(false);
-        }
+        await deferredPrompt.userChoice;
+        // A BeforeInstallPromptEvent can only be used once
+        earlyDeferredPrompt = null;
+        setDeferredPrompt(null);
+        setIsInstallable(false);
     };
 
     return (
