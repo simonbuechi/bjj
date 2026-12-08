@@ -88,7 +88,19 @@ import MarkerIcons from '../components/techniques/MarkerIcons';
 import { updateMarkedStatusMap } from '../utils/markedStatus';
 
 type TranscriptSegment = [number, number, string]; // [startSec, endSec, text]
+interface ClipDetailChunk {
+    long_desc: string;
+    cues: string[];
+    transcript: TranscriptSegment[];
+}
 type MarkerStatusFilter = 'all' | 'favorite' | 'learning' | 'toLearn' | 'hasNotes';
+
+const getClipBucketKey = (clipId: string): string => {
+    const match = /(\d+)$/.exec(clipId);
+    const num = match ? parseInt(match[1], 10) : 0;
+    return String(Math.floor(num / 100)).padStart(2, '0');
+};
+const MAX_CACHED_CHUNKS = 6;
 type SkillLevelFilter = 'all' | '1' | '2' | '3' | '4' | '5';
 type WatchStatusFilter = 'all' | 'watched' | 'unwatched';
 type SortByOption = 'curriculum' | 'title' | 'duration-asc' | 'duration-desc';
@@ -190,15 +202,17 @@ export default function Library() {
     const [driveVideoProgress, setDriveVideoProgress] = useState(0);
     const [driveVideoError, setDriveVideoError] = useState<string | null>(null);
 
-    // Live Transcript States
+    // Live Transcript & Lazy Clip Details States
     const [transcriptSegments, setTranscriptSegments] = useState<TranscriptSegment[]>([]);
+    const [activeLongDesc, setActiveLongDesc] = useState<string>('');
+    const [activeCues, setActiveCues] = useState<string[]>([]);
     const [loadingTranscript, setLoadingTranscript] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [autoScroll, setAutoScroll] = useState(true);
     const [transcriptSearch, setTranscriptSearch] = useState('');
 
     const videoRef = useRef<HTMLVideoElement | null>(null);
-    const transcriptsCache = useRef<Record<string, TranscriptSegment[]> | null>(null);
+    const clipChunksCache = useRef<Map<string, Record<string, ClipDetailChunk>>>(new Map());
     const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
     const activeSegmentRef = useRef<HTMLDivElement | null>(null);
     const listTopRef = useRef<HTMLDivElement>(null);
@@ -401,20 +415,28 @@ export default function Library() {
         };
     }, []);
 
-    // Load Timestamped Transcript on Demand
+    // Load Timestamped Transcript + Detailed Breakdown on Demand from small per-bucket chunk (~110 KB gzipped)
     useEffect(() => {
         if (!selectedClip) {
             setTranscriptSegments([]);
+            setActiveLongDesc('');
+            setActiveCues([]);
             setCurrentTime(0);
             return;
         }
 
         let isMounted = true;
-        async function fetchTranscript() {
+        async function fetchClipChunk() {
             if (!selectedClip) return;
 
-            if (transcriptsCache.current && transcriptsCache.current[selectedClip.id]) {
-                setTranscriptSegments(transcriptsCache.current[selectedClip.id]);
+            const bucketKey = getClipBucketKey(selectedClip.id);
+            const cachedBucket = clipChunksCache.current.get(bucketKey);
+
+            if (cachedBucket) {
+                const detail = cachedBucket[selectedClip.id];
+                setTranscriptSegments(detail?.transcript || []);
+                setActiveLongDesc(detail?.long_desc || selectedClip.long_desc || '');
+                setActiveCues(detail?.cues || selectedClip.cues || []);
                 return;
             }
 
@@ -423,19 +445,33 @@ export default function Library() {
                 const baseUrl = import.meta.env.BASE_URL.endsWith('/')
                     ? import.meta.env.BASE_URL
                     : `${import.meta.env.BASE_URL}/`;
-                if (!transcriptsCache.current) {
-                    const res = await fetch(`${baseUrl}data/library_transcripts.json`);
-                    if (res.ok) {
-                        transcriptsCache.current = await res.json();
+                const res = await fetch(`${baseUrl}data/clip_chunks/${bucketKey}.json`);
+                if (res.ok) {
+                    const chunkData = (await res.json()) as Record<string, ClipDetailChunk>;
+                    // Keep an LRU-bounded cache so mobile RAM stays low
+                    if (clipChunksCache.current.size >= MAX_CACHED_CHUNKS) {
+                        const oldestKey = clipChunksCache.current.keys().next().value;
+                        if (oldestKey !== undefined) {
+                            clipChunksCache.current.delete(oldestKey);
+                        }
                     }
-                }
-                if (isMounted && transcriptsCache.current) {
-                    const segs = transcriptsCache.current[selectedClip.id] || [];
-                    setTranscriptSegments(segs);
+                    clipChunksCache.current.set(bucketKey, chunkData);
+                    if (isMounted) {
+                        const detail = chunkData[selectedClip.id];
+                        setTranscriptSegments(detail?.transcript || []);
+                        setActiveLongDesc(detail?.long_desc || selectedClip.long_desc || '');
+                        setActiveCues(detail?.cues || selectedClip.cues || []);
+                    }
+                } else if (isMounted) {
+                    setTranscriptSegments([]);
+                    setActiveLongDesc(selectedClip.long_desc || '');
+                    setActiveCues(selectedClip.cues || []);
                 }
             } catch {
                 if (isMounted) {
                     setTranscriptSegments([]);
+                    setActiveLongDesc(selectedClip.long_desc || '');
+                    setActiveCues(selectedClip.cues || []);
                 }
             } finally {
                 if (isMounted) {
@@ -444,7 +480,7 @@ export default function Library() {
             }
         }
 
-        fetchTranscript();
+        fetchClipChunk();
         return () => {
             isMounted = false;
         };
@@ -2268,14 +2304,14 @@ export default function Library() {
                                 </Paper>
 
                                 {/* Detailed Long Description */}
-                                {selectedClip.long_desc && (
+                                {activeLongDesc && (
                                     <Box sx={{ mb: 2 }}>
                                         <Typography variant="subtitle2" fontWeight={700} gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
                                             <MenuBookIcon fontSize="small" color="primary" />
                                             Detailed Technical Breakdown
                                         </Typography>
                                         <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.65 }}>
-                                            {selectedClip.long_desc}
+                                            {activeLongDesc}
                                         </Typography>
                                     </Box>
                                 )}
@@ -2283,13 +2319,13 @@ export default function Library() {
                                 <Divider sx={{ my: 1.5 }} />
 
                                 {/* Key Coaching Cues */}
-                                {selectedClip.cues && selectedClip.cues.length > 0 && (
+                                {activeCues.length > 0 && (
                                     <Box sx={{ mb: 1 }}>
                                         <Typography variant="subtitle2" fontWeight={700} gutterBottom>
                                             Step-by-Step Coaching Cues
                                         </Typography>
                                         <Stack spacing={0.75}>
-                                            {selectedClip.cues.map((cue, idx) => (
+                                            {activeCues.map((cue, idx) => (
                                                 <Paper
                                                     key={idx}
                                                     variant="outlined"

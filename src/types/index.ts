@@ -56,8 +56,8 @@ export interface LibraryClip {
     id: string;
     title: string;
     short_desc: string;
-    long_desc: string;
-    summary: string;
+    long_desc?: string;
+    summary?: string;
     series: string;
     module: string;
     volume: string;
@@ -78,10 +78,10 @@ export interface LibraryClip {
     cut_duration_sec?: number;
     cut_start_str?: string;
     cut_end_str?: string;
-    cues: string[];
+    cues?: string[];
     instructor: string;
-    course: string;
-    video_title: string;
+    course?: string;
+    video_title?: string;
     thumb: string;
     cdn_url: string;
 }
